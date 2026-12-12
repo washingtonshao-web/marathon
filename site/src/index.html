@@ -35,7 +35,7 @@
 Progress ████████████░░░░░░░░ 58%
 Targets  14 / 22 met
 Score    73.5 → 76.5 → 77.0   pass 75
-Workers  3 running · GPT Sol high
+Workers  3 running · GPT Astra medium
 Gate     Fable 5.2 high + GPT Astra high
 Next     inventory walk · UI audit</pre>
       <figcaption>Simplified from a real business-system run (57-hour budget, 47.9 h used). Ask “progress” at any time for a board like this plus the lead's own assessment.</figcaption>
@@ -90,14 +90,14 @@ Next     inventory walk · UI audit</pre>
         <thead><tr><th></th><th>Codex workers (default)</th><th>Gemini workers</th><th>All Claude</th></tr></thead>
         <tbody>
           <tr><td>Lead</td><td colspan="3">The session you talk to: Claude Opus in Claude Code, or your model in Codex</td></tr>
-          <tr><td>Workers</td><td data-label="Codex workers (default)">GPT Sol high → GPT Astra high → Claude Sonnet</td><td data-label="Gemini workers">Gemini 4 Neon high, then the Codex chain</td><td data-label="All Claude">Claude Sonnet → Claude Opus</td></tr>
+          <tr><td>Workers</td><td data-label="Codex workers (default)">GPT Astra medium or Gemini 4 Neon high (auto) → GPT Sol high → GPT Astra high → Claude Sonnet</td><td data-label="Gemini workers">Gemini 4 Neon high, then the Codex chain</td><td data-label="All Claude">Claude Sonnet → Claude Opus</td></tr>
           <tr><td>Review gate</td><td data-label="Codex workers (default)">Fable 5.2 high + Astra high, on the first complete version and before delivery</td><td data-label="Gemini workers">The same</td><td data-label="All Claude">Fable; Astra added at the final gate (without Codex: a second fresh Claude reviewer, disclosed)</td></tr>
           <tr><td>Whose quota</td><td data-label="Codex workers (default)">Workers on your ChatGPT/Codex plan or your own API key; lead and Fable on Claude</td><td data-label="Gemini workers">Workers on your Google plan through the Antigravity CLI</td><td data-label="All Claude">Almost everything on Claude</td></tr>
           <tr><td>Pick it when</td><td data-label="Codex workers (default)">Most long projects</td><td data-label="Gemini workers">You want Gemini to build, or builder and reviewers from three vendors</td><td data-label="All Claude">No Codex, or the task needs Claude-only tools</td></tr>
         </tbody>
       </table>
       <dl class="m-modes-phone"><div class="m-mode"><dt>Lead</dt><dd><span class="m-mode__label">Codex workers (default)</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd><dd><span class="m-mode__label">Gemini workers</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd><dd><span class="m-mode__label">All Claude</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd></div>
-<div class="m-mode"><dt>Workers</dt><dd><span class="m-mode__label">Codex workers (default)</span>GPT Sol high → GPT Astra high → Claude Sonnet</dd><dd><span class="m-mode__label">Gemini workers</span>Gemini 4 Neon high, then the Codex chain</dd><dd><span class="m-mode__label">All Claude</span>Claude Sonnet → Claude Opus</dd></div>
+<div class="m-mode"><dt>Workers</dt><dd><span class="m-mode__label">Codex workers (default)</span>GPT Astra medium or Gemini 4 Neon high (auto) → GPT Sol high → GPT Astra high → Claude Sonnet</dd><dd><span class="m-mode__label">Gemini workers</span>Gemini 4 Neon high, then the Codex chain</dd><dd><span class="m-mode__label">All Claude</span>Claude Sonnet → Claude Opus</dd></div>
 <div class="m-mode"><dt>Review gate</dt><dd><span class="m-mode__label">Codex workers (default)</span>Fable 5.2 high + Astra high, on the first complete version and before delivery</dd><dd><span class="m-mode__label">Gemini workers</span>The same</dd><dd><span class="m-mode__label">All Claude</span>Fable; Astra added at the final gate (without Codex: a second fresh Claude reviewer, disclosed)</dd></div>
 <div class="m-mode"><dt>Whose quota</dt><dd><span class="m-mode__label">Codex workers (default)</span>Workers on your ChatGPT/Codex plan or your own API key; lead and Fable on Claude</dd><dd><span class="m-mode__label">Gemini workers</span>Workers on your Google plan through the Antigravity CLI</dd><dd><span class="m-mode__label">All Claude</span>Almost everything on Claude</dd></div>
 <div class="m-mode"><dt>Pick it when</dt><dd><span class="m-mode__label">Codex workers (default)</span>Most long projects</dd><dd><span class="m-mode__label">Gemini workers</span>You want Gemini to build, or builder and reviewers from three vendors</dd><dd><span class="m-mode__label">All Claude</span>No Codex, or the task needs Claude-only tools</dd></div></dl>

@@ -11,7 +11,7 @@ Marathon 是一个免费的 skill，**Claude Code** 和 **OpenAI Codex CLI** 都
 Progress ████████████░░░░░░░░ 58%
 Targets  14 / 22 met
 Score    73.5 → 76.5 → 77.0   pass 75
-Workers  3 running · GPT Sol high
+Workers  3 running · GPT Astra medium
 Gate     Fable 5.2 high + GPT Astra high
 ```
 <sub>根据一次真实业务系统项目的状态面板简化（预算 57 小时，已用 47.9 小时）。</sub>
@@ -43,7 +43,7 @@ Gate     Fable 5.2 high + GPT Astra high
 
 | | Codex worker 模式（默认） | Gemini worker 模式 | 全 Claude |
 |---|---|---|---|
-| worker | GPT Sol high → GPT Astra high → Claude Sonnet | Gemini 4 Neon high，之后接 Codex 那条链 | Claude Sonnet → Claude Opus |
+| worker | GPT Astra medium 或 Gemini 4 Neon high（自动选）→ GPT Sol high → GPT Astra high → Claude Sonnet | Gemini 4 Neon high，之后接 Codex 那条链 | Claude Sonnet → Claude Opus |
 | 评审闸门 | Fable 5.2 high + Astra high | 同左 | Fable，最终评审加 Astra |
 | 额度 | worker 用你的 ChatGPT/Codex 订阅或自己的 API；lead 和 Fable 用 Claude | worker 通过 Antigravity CLI 用你的 Google 订阅 | 几乎全部用 Claude |
 

@@ -52,7 +52,7 @@
 | | Codex worker 模式（默认） | Gemini worker 模式 | 全 Claude |
 |---|---|---|---|
 | lead | 你对话的会话 | 你对话的会话 | 你对话的会话 |
-| worker | GPT Sol high → GPT Astra high → Claude Sonnet。如果 Antigravity CLI 已登录，任务也可能交给 Gemini 4 Neon，哪边订阅的额度更富余就用哪边 | Gemini 4 Neon high → GPT Sol → GPT Astra → Claude Sonnet | Claude Sonnet → Claude Opus |
+| worker | GPT Astra medium → GPT Sol high → GPT Astra high → Claude Sonnet。如果 Antigravity CLI 已登录，任务也可能改交 Gemini 4 Neon high，哪边订阅的额度更富余就用哪边 | Gemini 4 Neon high → GPT Sol → GPT Astra → Claude Sonnet | Claude Sonnet → Claude Opus |
 | 评审闸门 | Claude Fable 5.2 high + GPT Astra high | 同左 | Fable，最终评审再加 Astra |
 | 额度 | worker 用你的 ChatGPT/Codex 订阅或 API；lead 和 Fable 用 Claude | worker 通过 Antigravity CLI 用你的 Google 订阅 | 几乎全部用 Claude |
 

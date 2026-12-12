@@ -35,7 +35,7 @@
 Progress ████████████░░░░░░░░ 58%
 Targets  14 / 22 met
 Score    73.5 → 76.5 → 77.0   pass 75
-Workers  3 running · GPT Sol high
+Workers  3 running · GPT Astra medium
 Gate     Fable 5.2 high + GPT Astra high
 Next     inventory walk · UI audit</pre>
       <figcaption>根据一次真实的业务系统项目简化（预算 57 小时，已用 47.9 小时）。随时问一句“进度”，就能看到这样的面板，以及 lead 自己的判断。</figcaption>
@@ -90,14 +90,14 @@ Next     inventory walk · UI audit</pre>
         <thead><tr><th></th><th>Codex worker 模式（默认）</th><th>Gemini worker 模式</th><th>全 Claude</th></tr></thead>
         <tbody>
           <tr><td>lead</td><td colspan="3">你对话的那个会话：Claude Code 里是 Claude Opus，Codex 里是你的 Codex 模型</td></tr>
-          <tr><td>worker</td><td data-label="Codex worker 模式（默认）">GPT Sol high → GPT Astra high → Claude Sonnet</td><td data-label="Gemini worker 模式">Gemini 4 Neon high，之后接 Codex 那条链</td><td data-label="全 Claude">Claude Sonnet → Claude Opus</td></tr>
+          <tr><td>worker</td><td data-label="Codex worker 模式（默认）">GPT Astra medium 或 Gemini 4 Neon high（自动选）→ GPT Sol high → GPT Astra high → Claude Sonnet</td><td data-label="Gemini worker 模式">Gemini 4 Neon high，之后接 Codex 那条链</td><td data-label="全 Claude">Claude Sonnet → Claude Opus</td></tr>
           <tr><td>评审闸门</td><td data-label="Codex worker 模式（默认）">Fable 5.2 high + Astra high，第一个完整版本和交付前各审一次</td><td data-label="Gemini worker 模式">同左</td><td data-label="全 Claude">Fable，最终评审再加 Astra（没有 Codex 时改为再请一位全新的 Claude 评审，并注明）</td></tr>
           <tr><td>花谁的额度</td><td data-label="Codex worker 模式（默认）">worker 用你的 ChatGPT/Codex 订阅或你自己的 API key；lead 和 Fable 用 Claude</td><td data-label="Gemini worker 模式">worker 通过 Antigravity CLI 用你的 Google 订阅</td><td data-label="全 Claude">几乎全部用 Claude</td></tr>
           <tr><td>什么时候选</td><td data-label="Codex worker 模式（默认）">大多数长项目</td><td data-label="Gemini worker 模式">想让 Gemini 来做，或让构建者和两位评审来自三家厂商</td><td data-label="全 Claude">没有 Codex，或任务离不开只有 Claude 才有的工具</td></tr>
         </tbody>
       </table>
       <dl class="m-modes-phone"><div class="m-mode"><dt>lead</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>你对话的那个会话：Claude Code 里是 Claude Opus，Codex 里是你的 Codex 模型</dd><dd><span class="m-mode__label">Gemini worker 模式</span>你对话的那个会话：Claude Code 里是 Claude Opus，Codex 里是你的 Codex 模型</dd><dd><span class="m-mode__label">全 Claude</span>你对话的那个会话：Claude Code 里是 Claude Opus，Codex 里是你的 Codex 模型</dd></div>
-<div class="m-mode"><dt>worker</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>GPT Sol high → GPT Astra high → Claude Sonnet</dd><dd><span class="m-mode__label">Gemini worker 模式</span>Gemini 4 Neon high，之后接 Codex 那条链</dd><dd><span class="m-mode__label">全 Claude</span>Claude Sonnet → Claude Opus</dd></div>
+<div class="m-mode"><dt>worker</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>GPT Astra medium 或 Gemini 4 Neon high（自动选）→ GPT Sol high → GPT Astra high → Claude Sonnet</dd><dd><span class="m-mode__label">Gemini worker 模式</span>Gemini 4 Neon high，之后接 Codex 那条链</dd><dd><span class="m-mode__label">全 Claude</span>Claude Sonnet → Claude Opus</dd></div>
 <div class="m-mode"><dt>评审闸门</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>Fable 5.2 high + Astra high，第一个完整版本和交付前各审一次</dd><dd><span class="m-mode__label">Gemini worker 模式</span>同左</dd><dd><span class="m-mode__label">全 Claude</span>Fable，最终评审再加 Astra（没有 Codex 时改为再请一位全新的 Claude 评审，并注明）</dd></div>
 <div class="m-mode"><dt>花谁的额度</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>worker 用你的 ChatGPT/Codex 订阅或你自己的 API key；lead 和 Fable 用 Claude</dd><dd><span class="m-mode__label">Gemini worker 模式</span>worker 通过 Antigravity CLI 用你的 Google 订阅</dd><dd><span class="m-mode__label">全 Claude</span>几乎全部用 Claude</dd></div>
 <div class="m-mode"><dt>什么时候选</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>大多数长项目</dd><dd><span class="m-mode__label">Gemini worker 模式</span>想让 Gemini 来做，或让构建者和两位评审来自三家厂商</dd><dd><span class="m-mode__label">全 Claude</span>没有 Codex，或任务离不开只有 Claude 才有的工具</dd></div></dl>

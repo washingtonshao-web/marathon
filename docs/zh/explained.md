@@ -29,8 +29,8 @@ worker 就是真正写代码、做调研、跑测试的那些 AI，每个只负�
 
 | | Codex worker 模式（默认） | Gemini worker 模式 | 全 Claude 模式 |
 |---|---|---|---|
-| 主力 | GPT Sol，effort high | Gemini 4 Neon，effort high | Claude Sonnet 5.5 |
-| 第一备选 | GPT Astra，effort high | GPT Sol | Claude Opus 5.5 |
+| 主力 | GPT Astra，effort medium（Antigravity CLI 已登录时也可能是 Gemini 4 Neon，看哪边额度更富余） | Gemini 4 Neon，effort high | Claude Sonnet 5.5 |
+| 第一备选 | GPT Sol，effort high，再到 GPT Astra high | GPT Sol | Claude Opus 5.5 |
 | 第二备选 | Claude Sonnet 5.5 | GPT Astra，再到 Claude Sonnet 5.5 | — |
 | 花谁的额度 | 你的 ChatGPT/Codex 订阅，或你自己的 OpenAI 兼容 API | 通过 Antigravity CLI 用你的 Google 订阅 | 几乎全部是 Claude |
 

@@ -52,7 +52,7 @@ Ask "progress" (or "进度") at any time for a short report: a status board, the
 | | Codex workers (default) | Gemini workers | All Claude |
 |---|---|---|---|
 | Lead | The session you talk to | The session you talk to | The session you talk to |
-| Workers | GPT Sol high → GPT Astra high → Claude Sonnet. With the Antigravity CLI signed in, a task may also go to Gemini 4 Neon, whichever plan has more quota to spare | Gemini 4 Neon high → GPT Sol → GPT Astra → Claude Sonnet | Claude Sonnet → Claude Opus |
+| Workers | GPT Astra medium → GPT Sol high → GPT Astra high → Claude Sonnet. With the Antigravity CLI signed in, a task may go to Gemini 4 Neon high instead, whichever plan has more quota to spare | Gemini 4 Neon high → GPT Sol → GPT Astra → Claude Sonnet | Claude Sonnet → Claude Opus |
 | Review gate | Claude Fable 5.2 high + GPT Astra high | The same | Fable; Astra added at the final gate |
 | Quota | Workers on your ChatGPT/Codex plan or API; lead and Fable on Claude | Workers on your Google plan through the Antigravity CLI | Almost all on Claude |
 

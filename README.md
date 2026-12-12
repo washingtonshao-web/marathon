@@ -11,7 +11,7 @@ Marathon is a free skill for **Claude Code** and the **OpenAI Codex CLI**. You d
 Progress ████████████░░░░░░░░ 58%
 Targets  14 / 22 met
 Score    73.5 → 76.5 → 77.0   pass 75
-Workers  3 running · GPT Sol high
+Workers  3 running · GPT Astra medium
 Gate     Fable 5.2 high + GPT Astra high
 ```
 <sub>Simplified from the status board of a real business-system run (57-hour budget, 47.9 h used).</sub>
@@ -43,7 +43,7 @@ Costs are priced from the runs' own transcripts by token type; Codex ran on a su
 
 | | Codex workers (default) | Gemini workers | All Claude |
 |---|---|---|---|
-| Workers | GPT Sol high → GPT Astra high → Claude Sonnet | Gemini 4 Neon high, then the Codex chain | Claude Sonnet → Claude Opus |
+| Workers | GPT Astra medium or Gemini 4 Neon high (auto) → GPT Sol high → GPT Astra high → Claude Sonnet | Gemini 4 Neon high, then the Codex chain | Claude Sonnet → Claude Opus |
 | Review gate | Fable 5.2 high + Astra high | The same | Fable; Astra at the final gate |
 | Quota | Workers on your ChatGPT/Codex plan or your own API; lead and Fable on Claude | Workers on your Google plan through the Antigravity CLI | Almost all on Claude |
 
