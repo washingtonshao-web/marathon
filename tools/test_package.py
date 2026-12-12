@@ -105,7 +105,7 @@ class PackageTests(unittest.TestCase):
                 expected = [str(root / 'repos/*/STATE.md'), str(current.parent / '*/STATE.md')]
                 self.assertEqual(expected, module.project_globs())
                 self.assertIn('Run config · Codex workers', '\n'.join(module.run_config({'profile': 'codex'})))
-                self.assertEqual(['Classic', 'All Claude', 'Codex workers'], [p['name'] for p in module.PROFILES.values()])
+                self.assertEqual(['Classic', 'All Claude', 'Codex workers', 'Gemini workers'], [p['name'] for p in module.PROFILES.values()])
             with patch.dict(os.environ, dict(env, MARATHON_REPOS_ROOT=str(root / 'collection')), clear=True):
                 module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
                 self.assertEqual([str(root / 'collection/*/STATE.md')], module.project_globs())
@@ -113,10 +113,13 @@ class PackageTests(unittest.TestCase):
             help_text = result.stdout.decode('utf-8')
             for term in ('immediate child folders', 'MARATHON_REPOS_ROOT', '~/repos', "current folder's parent", 'registered projects', 'MARATHON_OVERVIEW_GLOBS'):
                 self.assertIn(term, ' '.join(help_text.split()))
-            for name in ('mode-codex.md', 'mode-claude.md'):
-                text = (ROOT / 'skill/marathon' / name).read_text(encoding='utf-8')
-                self.assertLessEqual(len(text), 1600)
-                self.assertIn('balanced 4, efficient 4, fast 10', text)
+            text = (ROOT / 'skill/marathon/modes.md').read_text(encoding='utf-8')
+            self.assertLessEqual(len(text), 2600)
+            for term in ('profile=codex', 'profile=gemini', 'profile=claude', 'MARATHON_API_KEY', 'references/setup.md'):
+                self.assertIn(term, text)
+            setup = (ROOT / 'skill/marathon/references/setup.md').read_text(encoding='utf-8')
+            for term in ('MARATHON_API_BASE_URL', 'MARATHON_API_KEY', 'codex login', 'Never print, log or commit a key'):
+                self.assertIn(term, setup)
             self.assertFalse((ROOT / 'skill/marathon/references' / ('tripo-' + 'studio.md')).exists())
             cli = [sys.executable, str(module_path)]
             project = root / 'outside-collection'
@@ -141,6 +144,16 @@ class PackageTests(unittest.TestCase):
             self.assertIn('home with spaces', command)
             result = subprocess.run(command, shell=True, input=b'{}', capture_output=True, env=dict(env, PATH=''), timeout=30)
             self.assertEqual(0, result.returncode, result.stderr)
+            # uninstall takes out every Marathon hook (Stop, PreCompact, SessionStart) and keeps the user's own
+            data = json.loads((home / '.claude/settings.json').read_text(encoding='utf-8'))
+            data['hooks'].setdefault('SessionStart', []).append({'hooks': [{'type': 'command', 'command': 'echo mine'}]})
+            (home / '.claude/settings.json').write_text(json.dumps(data), encoding='utf-8')
+            (home / '.gemini').mkdir()
+            subprocess.run([sys.executable, str(ROOT / 'install/install.py')], env=env, check=True, capture_output=True)
+            self.assertTrue((home / '.gemini/config/skills/marathon/SKILL.md').is_file())
+            subprocess.run([sys.executable, str(ROOT / 'install/install.py'), '--uninstall'], env=env, check=True, capture_output=True)
+            text = (home / '.claude/settings.json').read_text(encoding='utf-8')
+            self.assertNotIn('stop_hook.py', text); self.assertNotIn('compact_hook.py', text); self.assertIn('echo mine', text)
 
     def test_newest_backup(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as td:

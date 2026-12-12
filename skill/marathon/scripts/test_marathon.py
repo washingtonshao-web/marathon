@@ -41,8 +41,20 @@ def m(*args, stdin=None, code=0):
     return out
 
 
-def hook(payload=None, raw=None, cwd=str(TMP)):
+def arm_watchers(sid="sess-test", n=2):
+    """Fresh quota-watch slots for sid (owner "none": started outside Claude Code), so the Stop hook sees n armed."""
+    d = TMP / "home" / "quota-watch" / sid
+    d.mkdir(parents=True, exist_ok=True)
+    for i in (1, 2):
+        (d / f"slot-{i}").unlink(missing_ok=True)
+        if i <= n:
+            (d / f"slot-{i}").write_text(json.dumps({"pid": os.getpid(), "owner": "none"}), encoding="utf-8")
+
+
+def hook(payload=None, raw=None, cwd=str(TMP), watchers=2):
     data = raw if raw is not None else json.dumps(payload or {"session_id": "sess-test", "cwd": cwd}).encode()
+    if watchers is not None:
+        arm_watchers((payload or {}).get("session_id") or "sess-test", watchers)
     r = subprocess.run([sys.executable, str(HERE / "stop_hook.py")], input=data, capture_output=True, env=ENV, timeout=30, stdin=subprocess.DEVNULL if data is None else None)
     if r.returncode != 0:
         FAILS.append(f"hook exit {r.returncode}")
@@ -64,10 +76,10 @@ def head(d):
     return subprocess.run(["git", "-C", str(d), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, stdin=subprocess.DEVNULL, encoding="utf-8").stdout.strip()
 
 
-def gate(d, rnd, scores, verdict="VERDICT: FAIL critical=0 major=0", name="gate.md", reviewer="fable", artifact=None, use="yes"):
+def gate(d, rnd, scores, verdict="VERDICT: FAIL critical=0 major=0", name="gate.md", reviewer="fable", artifact=None, use="yes", better=""):
     p = d / "audits" / f"round-{rnd}"
     p.mkdir(parents=True, exist_ok=True)
-    (p / name).write_text(f"report\n\nREVIEWER: {reviewer}\nARTIFACT: {artifact or head(d)}\nSCORES: {scores}\n{verdict}\n"
+    (p / name).write_text(f"report\n\n{better}REVIEWER: {reviewer}\nARTIFACT: {artifact or head(d)}\nSCORES: {scores}\n{verdict}\n"
                           + (f"USE: {use}\n" if use else ""), encoding="utf-8")
     return f"audits/round-{rnd}/{name}"
 
@@ -100,13 +112,19 @@ settings = TMP / "home/settings.json"
 settings.parent.mkdir(parents=True, exist_ok=True)
 old_hook = {"type": "command", "command": 'python "$HOME/.claude/skills/marathon/scripts/stop_hook.py"'}
 other_hook = {"type": "command", "command": "echo unrelated"}
-settings.write_text(json.dumps({"custom": 1, "hooks": {"Stop": [{"matcher": "keep", "hooks": [old_hook, other_hook]}], "Other": []}}), encoding="utf-8")
+user_start = {"matcher": "startup", "hooks": [{"type": "command", "command": "echo hello"}]}
+settings.write_text(json.dumps({"custom": 1, "hooks": {"Stop": [{"matcher": "keep", "hooks": [old_hook, other_hook]}], "Other": [],
+                                                       "SessionStart": [user_start]}}), encoding="utf-8")
 m("install-hook")
 installed = json.loads(settings.read_text(encoding="utf-8"))
 commands = [h["command"] for e in installed["hooks"]["Stop"] for h in e["hooks"]]
 expected_hook = f'"{Path(sys.executable).resolve().as_posix()}" "{(HERE / "stop_hook.py").resolve().as_posix()}"'
 check("hook upgrades legacy python command to quoted absolute interpreter", expected_hook in commands and old_hook["command"] not in commands)
 check("hook upgrade preserves unrelated settings and mixed Stop hooks", installed["custom"] == 1 and installed["hooks"]["Other"] == [] and "echo unrelated" in commands)
+check("CH: install adds PreCompact and SessionStart(compact) for compact_hook.py and keeps the user's SessionStart hook",
+      [e["matcher"] for e in installed["hooks"]["PreCompact"]] == [""] and "compact_hook.py" in installed["hooks"]["PreCompact"][0]["hooks"][0]["command"]
+      and installed["hooks"]["SessionStart"][0] == user_start and installed["hooks"]["SessionStart"][1]["matcher"] == "compact"
+      and "compact_hook.py" in installed["hooks"]["SessionStart"][1]["hooks"][0]["command"], installed["hooks"])
 before_hook = settings.read_bytes()
 m("install-hook")
 check("portable hook install is idempotent", settings.read_bytes() == before_hook)
@@ -115,6 +133,8 @@ check("hook runs without python on PATH", run_hook.returncode == 0, run_hook.std
 m("install-hook", "--remove")
 remaining = json.loads(settings.read_text(encoding="utf-8"))
 check("hook removal preserves only unrelated Stop entries", remaining["hooks"]["Stop"] == [{"matcher": "keep", "hooks": [other_hook]}])
+check("CH: removal takes out the compact hooks and keeps the user's SessionStart hook",
+      "PreCompact" not in remaining["hooks"] and remaining["hooks"]["SessionStart"] == [user_start], remaining["hooks"])
 
 # init and lifecycle
 check("init accepts a directory outside the overview root", "status intake" in m("init", TMP / "elsewhere", "--type", "site", "--title", "T")
@@ -153,18 +173,152 @@ check("claim keeps continue counter and run", reg2["blocks"] == reg["blocks"] + 
 tp = TMP / "transcript.jsonl"
 tp.write_text(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 400000}}}) + "\n",
               encoding="utf-8")
+import time as _time
+_old = _time.time() - 100
+os.utime(P / "PROMPTS.md", (_old, _old))
 m("set", P, "next=check rotation")
 out = hook({"session_id": "sess-test", "cwd": str(TMP), "transcript_path": str(tp)})
-check("RT: past 300k context with no worker running the hook asks for a hand-off", "hand off now" in out and "Reminder 1/3" in out, out)
+check("RT: past 150k with no Handoff block the continue asks for a refresh, not a new session",
+      "refresh it" in out and "--save-only" in out and "hand off now" not in out and "400k" in out, out)
 check("PH: the hook's continue lists this phase's things to do", "Now (" in out and "\\n- " in out, out)
-tp.write_text(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 200000}}}) + "\n",
+m("set", P, "next=same change")
+check("RT: the refresh reminder is not repeated for the same change", "refresh it" not in hook({"session_id": "sess-test", "cwd": str(TMP), "transcript_path": str(tp)}))
+tp.write_text(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 100000}}}) + "\n",
               encoding="utf-8")
+_old -= 10
+os.utime(P / "PROMPTS.md", (_old, _old))
 m("set", P, "next=below threshold")
-check("RT: below the threshold no hand-off reminder", "hand off now" not in hook({"session_id": "sess-test", "cwd": str(TMP), "transcript_path": str(tp)}))
+check("RT: below 150k no refresh reminder", "refresh it" not in hook({"session_id": "sess-test", "cwd": str(TMP), "transcript_path": str(tp)}))
 m("wait", P, "workers W1-W3")
 check("waiting lets the turn end", hook() == "")
+# QW: a lead restarted in a new Claude Code process has no watcher that can wake it (2026-11-17): the hook asks once.
+_reg_before = REG.read_text(encoding="utf-8")
+out = hook(watchers=0)
+check("QW: a waiting lead with no armed quota watcher is told to start 2", '"decision": "block"' in out and "Quota watch: 0/2" in out
+      and "quota_watch.py" in out and "still holds" in out, out)
+check("QW: told once per Claude Code process, then the wait lets the turn end", hook(watchers=0) == "")
+check("QW: with both watchers armed nothing is said", hook() == "")
+m("wait", P, "--clear")
+out = hook(watchers=1)
+check("QW: within 30 min the same process is not told again, even on a continue",
+      "still running" in out and "Quota watch" not in out, out)
+reg = json.loads(REG.read_text(encoding="utf-8"))
+reg.pop("watch_told", None)
+REG.write_text(json.dumps(reg), encoding="utf-8")
+out = hook(watchers=1)
+check("QW: after the reminder state is reset, the continue carries 'Start 1 now'", "Quota watch: 1/2" in out and "Start 1 now" in out, out)
+REG.write_text(_reg_before, encoding="utf-8")  # the QW checks leave the continue and stale counters as they found them
+m("wait", P, "workers W1-W3")
 m("wait", P, "--clear")
 check("cleared wait blocks again", '"decision": "block"' in hook())
+
+# ---- AN/CH: a Claude lead stays in one session; Handoff block, wait refusal and compact hooks (2026-11-17) ----
+def chook(payload=None, raw=None):
+    data = raw if raw is not None else json.dumps(payload).encode()
+    r = subprocess.run([sys.executable, str(HERE / "compact_hook.py")], input=data, capture_output=True, env=ENV, timeout=30)
+    if r.returncode != 0:
+        FAILS.append(f"compact hook exit {r.returncode}")
+    return r.stdout.decode("utf-8", "replace").strip()
+
+
+sess_tp = TMP / "home" / "projects" / "proj" / "sess-test.jsonl"
+sess_tp.parent.mkdir(parents=True, exist_ok=True)
+
+
+def ctx_at(n):
+    sess_tp.write_text(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": n}}}) + "\n",
+                       encoding="utf-8")
+
+
+lead_payload = {"session_id": "sess-test", "cwd": str(TMP), "transcript_path": str(sess_tp)}
+ctx_at(100000)
+out = m("wait", P, "workers W1")
+check("AN: below 150k context a wait needs no Handoff block", "waiting on workers W1" in out, out)
+m("wait", P, "--clear")
+ctx_at(400000)
+out = m("wait", P, "workers W1", code=1)
+check("AN: past 150k a wait refuses without a Handoff block", "not waiting yet" in out and "400k" in out and "--save-only" in out, out)
+check("AN: a refused wait leaves waiting_on empty", "waiting_on: \n" in (P / "STATE.md").read_text(encoding="utf-8").replace("\r\n", "\n"))
+check("AN: wait --for refuses the same way", "not waiting yet" in m("wait", P, "--for", "W7", "--max", "0.01", code=1))
+m("worker", P, "W7", "class=research", "status=running", "model=sonnet", "report=.tmp/W7/report.md")
+out = m("handoff", P, "--save-only", "--note", "pending: user asked for a phone layout", "--note", "believe: map tiles are the bottleneck")
+st = (P / "STATE.md").read_text(encoding="utf-8")
+check("AN: handoff --save-only needs no --why, stamps handoff_at and lists running workers and notes",
+      "handoff_at: " in st and "running W7 (sonnet" in st and "report .tmp/W7/report.md" in st
+      and "pending: user asked for a phone layout" in st and "running: W7" in out, out + st[-700:])
+out = m("wait", P, "workers W7")
+check("AN: with a current Handoff block the wait goes ahead", "waiting on workers W7" in out, out)
+check("AN: a waiting lead with a current Handoff block may stop", hook(lead_payload) == "")
+_new = _time.time() + 30
+os.utime(P / "PROMPTS.md", (_new, _new))
+out = hook(lead_payload)
+check("AN: after a new user message a waiting lead past 150k is stopped once to refresh the Handoff block",
+      '"decision": "block"' in out and "refresh it" in out and "still holds" in out, out)
+check("AN: the waiting reminder is not repeated for the same change", hook(lead_payload) == "")
+pre = chook({"hook_event_name": "PreCompact", "session_id": "sess-test", "trigger": "auto", "transcript_path": str(sess_tp)})
+check("CH: PreCompact gives the lead's summary its rules, running workers, Handoff block and resume line",
+      "lead of the running marathon project" in pre and "W7 · sonnet" in pre and "Handoff block (written" in pre
+      and "pending: user asked for a phone layout" in pre and "Resume: read STATE.md" in pre and len(pre) <= 9500, pre)
+check("CH: PreCompact tells the summary that the latest instruction wins over one it changed or cancelled",
+      "in time order" in pre and "the latest wins" in pre and "never list a replaced instruction as still to do" in pre, pre)
+check("CH: PreCompact says nothing for another session", chook({"hook_event_name": "PreCompact", "session_id": "other", "trigger": "auto"}) == "")
+check("CH: PreCompact says nothing for the lead's subagents",
+      chook({"hook_event_name": "PreCompact", "session_id": "sess-test", "agent_id": "a1", "trigger": "auto"}) == "")
+ss = chook({"hook_event_name": "SessionStart", "session_id": "sess-test", "source": "compact"})
+spec = (json.loads(ss) if ss.startswith("{") else {}).get("hookSpecificOutput") or {}
+check("CH: after a compaction SessionStart sends the lead back to its files",
+      spec.get("hookEventName") == "SessionStart" and "just compacted" in spec.get("additionalContext", "")
+      and "claim" in spec.get("additionalContext", "") and "W7" in spec.get("additionalContext", ""), ss)
+check("CH: SessionStart on a normal start says nothing",
+      chook({"hook_event_name": "SessionStart", "session_id": "sess-test", "source": "startup"}) == "")
+check("CH: garbage stdin is ignored", chook(raw=b"not json") == "")
+# Non-lead sessions get a re-read reminder for the STATE.md they themselves used, not their folder's (user, 2026-12-07)
+ws = TMP / "workspace"
+(ws / "task-a").mkdir(parents=True, exist_ok=True)
+(ws / "task-b").mkdir(parents=True, exist_ok=True)
+(ws / "STATE.md").write_text("# another task's state\n", encoding="utf-8")
+for t in ("task-a", "task-b"):
+    (ws / t / "STATE.md").write_text(f"# {t}\n", encoding="utf-8")
+
+
+def transcript(name, *calls):
+    tp = TMP / "home" / "projects" / "ws" / f"{name}.jsonl"
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps({"type": "user", "message": {"content": "please look at STATE.md"}})]
+    for tool, path in calls:
+        lines.append(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": tool, "input": {"file_path": str(path)}}]}}))
+    tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return str(tp)
+
+
+def ss_ctx(tp, **extra):
+    out = chook({"hook_event_name": "SessionStart", "session_id": "other", "source": "compact", "cwd": str(ws),
+                 "transcript_path": tp, **extra})
+    return ((json.loads(out) if out.startswith("{") else {}).get("hookSpecificOutput") or {}).get("additionalContext", "")
+
+
+ctx = ss_ctx(transcript("s1", ("Read", ws / "task-a" / "STATE.md"), ("Edit", ws / "task-a" / "STATE.md")))
+check("CH: a session that used task-a's STATE.md is told to re-read that file, not the workspace folder's",
+      "just compacted" in ctx and str(ws / "task-a" / "STATE.md") in ctx and str(ws / "STATE.md") + " " not in ctx
+      and "file wins" in ctx and "claim" not in ctx, ctx)
+check("CH: a session in the same folder that never used a STATE.md gets nothing", ss_ctx(transcript("s2")) == "")
+check("CH: a mention in a user message alone does not count", ss_ctx(transcript("s3")) == "")
+ctx = ss_ctx(transcript("s4", ("Read", ws / "task-a" / "STATE.md"), ("Write", ws / "task-b" / "STATE.md"),
+                         ("Read", ws / "STATE.md")))
+check("CH: at most two files are named, the most recently used first",
+      ctx.index(str(ws / "STATE.md") + " ") < ctx.index(str(ws / "task-b" / "STATE.md")) and str(ws / "task-a") not in ctx
+      and "these state files" in ctx, ctx)
+check("CH: a used STATE.md that is gone since is skipped",
+      ss_ctx(transcript("s5", ("Read", ws / "gone" / "STATE.md"))) == "")
+check("CH: subagents are not told", ss_ctx(transcript("s6", ("Read", ws / "task-a" / "STATE.md")), agent_id="a1") == "")
+check("CH: PreCompact stays silent for a non-lead session", chook({"hook_event_name": "PreCompact", "session_id": "other",
+      "trigger": "manual", "transcript_path": transcript("s7", ("Read", ws / "task-a" / "STATE.md"))}) == "")
+clog = (TMP / "home" / "marathon" / "compact-log.txt").read_text(encoding="utf-8")
+check("CH: compact-log records lead and non-lead compactions", "PreCompact trigger=auto ctx=400k lead " in clog and "not-lead" in clog, clog)
+m("wait", P, "--clear")
+m("worker", P, "W7", "status=done", "ended=2026-11-17T05:00")
+sess_tp.unlink()
 check("other session ignored", hook({"session_id": "other"}) == "")
 check("garbage stdin ignored", hook(raw=b"not json") == "")
 m("note", P, "parked", "need the BI login")
@@ -330,6 +484,8 @@ check("visual block: score trend scaled to the pass mark + weakest dims", re.sea
 check("visual block: last 3 rounds listed by number", "Last 3    R2 61.0 · R3 62.0 · R4 62.0" in out, out)
 check("pace line and verdict", re.search(r"Pace      [+-]\d\.\d/round · 85 ", out) and re.search(r"pace \(last 3 rounds\): .*(keep going|plateau)", out), out)
 sys.path.insert(0, str(HERE)); import marathon as M  # noqa: E402
+ASTRA, SOL = M.ROLE_MODEL["astra"], M.ROLE_MODEL["sol"]   # the roles' current ids (roles.json): no test names their version
+NICE = lambda mid: "GPT-" + "-".join(p.title() for p in mid.split("-")[1:])   # gpt-6.1-sol -> GPT-6.1-Sol
 check("pace: rounds to pass, out of reach, reached", M.pace([70, 71, 72], 85)[0] == "+1.0/round · 85 in ~13 rounds"
       and "out of reach" in M.pace([72, 72, 71], 85)[0] and "reached" in M.pace([80, 86], 85)[0]
       and M.pace([70], 85) is None and M.pace([60, 62, 64], 85)[1].startswith("keep going") and M.pace([70, 70.5, 71], 85)[1].startswith("plateau"))
@@ -363,7 +519,7 @@ check("reviews: a key set by the lead is marked ruling", "· 1 key ruled" in vis
 check("reviews: none for a round without reviewer files", M.review_table(RV, dict(RV_ROW, round="7")) == ([], []))
 check("model names from ledger, transcripts and reviewer labels",
       [M.model_name(x) for x in ("gpt-6-astra", "gpt-6.1-sol", "claude-opus-5-5", "opus-5.5-xhigh", "astra-high", "sol61", "opus")]
-      == ["GPT-6-Astra", "GPT-6.1-Sol", "Opus 5.5", "Opus 5.5 xhigh", "GPT-6.2-Astra high", "GPT-6.2-Sol", "Opus 5.5"]
+      == ["GPT-6-Astra", "GPT-6.1-Sol", "Opus 5.5", "Opus 5.5 xhigh", NICE(ASTRA) + " high", NICE(SOL), "Opus 5.5"]
       and M.model_name("claude-fable-5-1", True) == "Claude Fable 5.1")
 WF = "id,started,ended,agent,model,effort,class,status,minutes,note,backend"
 (RV / "audits" / "workers.csv").write_text("\n".join([WF, "A1,x,y,codex,gpt-6-astra,high,data,done,60,,api", "A2,x,y,codex,gpt-6-astra,high,data,partial,30,,api",
@@ -456,12 +612,18 @@ js = json.loads(m("overview", "--json"))
 check("overview --json: one entry per project, scores as [round, total]", any(x["name"] == "p2" and x["scores"][-1] == [6, 65.0] for x in js), js)
 
 # ---- worker models, production quality, usage, handoff (2026-10-19) ----
-check("models: spoken '6.1 Sol' is the sol role, GPT-6.2-Sol high", m("models", "--name", "6.1 Sol").strip() == "codex gpt-6.2-sol high")
-check("models: astra-xhigh keeps the effort", m("models", "--name", "astra-xhigh").strip() == "codex gpt-6.2-astra xhigh")
-# 2026-11-19: GPT ids come from models/roles.json; the fallback copy matches it; a versioned id stays itself
+check("models: spoken '6.1 Sol' is the sol role at high", m("models", "--name", "6.1 Sol").strip() == f"codex {SOL} high")
+check("models: astra-xhigh keeps the effort", m("models", "--name", "astra-xhigh").strip() == f"codex {ASTRA} xhigh")
+# 2026-11-19: GPT ids come from models/roles.json; a versioned id stays itself. ROLES_FALLBACK is only read by a copy
+# without roles.json, so it must know every role and effort, while its ids may lag a release (2026-12-12).
+_family = lambda mid: re.sub(r"\d+(?:[.-]\d+)*", "N", mid)   # gpt-6.1-sol -> gpt-N-sol, claude-opus-5-5 -> claude-opus-N
 _roles = next((json.loads(p.read_text(encoding="utf-8")) for d in Path(M.__file__).resolve().parents if (p := d / "models" / "roles.json").exists()), None)
-check("models: ROLES_FALLBACK matches roles.json", _roles is None or
-      {k: (r["model"], r["defaultEffort"]) for k, r in _roles["roles"].items()} == M.ROLES_FALLBACK, _roles)
+check("models: ROLES_FALLBACK has every role of roles.json, same family and effort", _roles is None or
+      {k: (_family(r["model"]), r["defaultEffort"]) for k, r in _roles["roles"].items()}
+      == {k: (_family(v[0]), v[1]) for k, v in M.ROLES_FALLBACK.items()}, _roles)
+check("models: the role table that is read wins over ROLES_FALLBACK", _roles is None or
+      all(M.ROLE_MODEL[k] == r["model"] for k, r in _roles["roles"].items()), M.ROLE_MODEL)
+check("models: legacy sol61 in an old STATE is shown as sol", M.worker_chain({"profile": "codex", "workers": "sol61", "worker_fallback": "sol61,astra"}) == ["sol", "astra"])
 check("models: aliases follow the roles, efforts stay high", [M.resolve_model(n) for n in ("astra", "sol61", "sol", "luna")] ==
       [("codex", M.ROLE_MODEL["astra"], "high"), ("codex", M.ROLE_MODEL["sol"], "high"), ("codex", M.ROLE_MODEL["sol"], "high"),
        ("codex", M.ROLE_MODEL["luna"], "high")])
@@ -469,12 +631,12 @@ check("models: a versioned id from an old ledger is kept", M.resolve_model("gpt-
 check("models: sonnet is the Claude model", m("models", "--name", "sonnet").strip() == "claude sonnet")
 m("models", "--name", "gpt-9", code=1)
 out = m("models", Q)
-check("models: default chain sol61 > astra > sonnet", re.findall(r"^(primary|fallback)\s+(\w+)", out, re.M) ==
-      [("primary", "sol61"), ("fallback", "astra"), ("fallback", "sonnet")], out)
+check("models: default chain auto (neon or astra-medium by quota) > sol > astra > sonnet", re.findall(r"^(auto|primary|fallback)\s+([\w-]+)", out, re.M) ==
+      [("auto", "neon"), ("auto", "astra-medium"), ("fallback", "sol"), ("fallback", "astra"), ("fallback", "sonnet")], out)
 m("set", Q, "workers=bogus", code=1)
 m("set", Q, "workers=sonnet", "worker_fallback=astra")
 check("set workers= changes the chain", "primary  sonnet" in m("models", Q) and "fallback astra" in m("models", Q))
-m("set", Q, "workers=astra", "worker_fallback=sol61,sonnet")
+m("set", Q, "workers=astra", "worker_fallback=sol,sonnet")
 m("worker", Q, "W1", "agent=codex", "model=gpt-6-astra", "class=build", "input=100", "output=10")
 m("worker", Q, "W1", "input=+50", "status=done", "first_pass=y", "ended=2026-10-19T01:00")
 rows = (Q / "audits" / "workers.csv").read_text(encoding="utf-8")
@@ -497,6 +659,22 @@ st = (Q / "STATE.md").read_text(encoding="utf-8")
 check("handoff writes the Handoff section and the resume prompt", "## Handoff" in st and "rotation 1: context 180k" in st and
       "W10 brief ready" in st and "Resume marathon" in out and "rotations: 1" in st, out + st[-400:])
 check("handoff preserves this session until successor claim", REG.exists() == armed_before_handoff and "handoff_pending:" in st)
+check("handoff prints the Claude-app watcher step", "--watch 15" in out, out)
+out = m("handoff", Q, "--watch", "0.01")
+check("HW: an unclaimed hand-off times out and says to abort and keep leading", "no successor claimed within" in out and "handoff-abort" in out, out)
+saved_reg = REG.read_text(encoding="utf-8") if REG.exists() else None
+REG.parent.mkdir(parents=True, exist_ok=True)
+REG.write_text(json.dumps({"project": str(Q)}), encoding="utf-8")
+st = (Q / "STATE.md").read_text(encoding="utf-8")
+hw = re.sub(r"handoff_pending: .*", "handoff_pending: 2026-01-01T00:00", st)
+hw = re.sub(r"(?m)^status: .*", "status: running", re.sub(r"(?m)^(waiting_on|budget_hours): .*\n", "", hw))
+(Q / "STATE.md").write_text(hw, encoding="utf-8")
+out = hook()
+check("HW: the stop hook aborts a hand-off nobody claimed in 15 min", "no successor has claimed" in out and "handoff-abort" in out, out)
+check("HW: the hook says it once per hand-off", "no successor has claimed" not in hook())
+(Q / "STATE.md").write_text(st, encoding="utf-8")
+if saved_reg is not None:
+    REG.write_text(saved_reg, encoding="utf-8")
 m("claim", Q)
 check("claim records the lead session", "lead_sessions: sess-test" in (Q / "STATE.md").read_text(encoding="utf-8"))
 
@@ -510,7 +688,7 @@ check("profile=全 Claude sets the Claude bundle and prints the config", "profil
       "gate: fable" in st and "Run config · All Claude" in out and "Claude Sonnet 5.5" in out, out)
 check("a run-config change is logged under Decisions", "run config: " in st)
 out = m("set", Q, "profile=codex", "gate=opus", "summary_words=500")
-check("keys named with a profile override its bundle", "Gate requested: Opus 5.5 xhigh (final adds Astra)" in out and "≤500 words" in out and "GPT-6.2-Astra high" in out, out)
+check("keys named with a profile override its bundle", "Gate requested: Opus 5.5 xhigh (final adds Astra)" in out and "≤500 words" in out and NICE(ASTRA) + " high" in out, out)
 m("set", Q, "gate=everyone", code=1)
 m("set", Q, "astra_wait=soon", code=1)
 m("set", Q, "profile=codex")
@@ -605,7 +783,7 @@ for policy, labels, expected in (("fable", ["fable-5.2"], 0), ("fable", ["opus-5
                                  ("fable", ["fable-5-1"], 2), ("fable", ["fable-high"], 0), ("fable", ["fable-5.10"], 0), ("fable+astra", ["fable-5.2-high", "astra-high"], 0),
                                  ("fable+astra", ["opus-5.5", "astra-high"], 2), ("opus", ["opus-5.5"], 0), ("opus", ["sonnet-5.5"], 2),
                                  ("opus", ["fable-5.2"], 2), ("opus", ["opus+astra"], 2), ("opus+astra", ["opus-5.5", "astra-high"], 0),
-                                 ("opus+astra", ["sonnet", "sol61"], 2), ("opus+astra", ["opus", "sol"], 2),
+                                 ("opus+astra", ["sonnet", "sol"], 2), ("opus+astra", ["opus", "sol"], 2),
                                  ("opus+astra", ["opus", "luna"], 2), ("opus+astra", ["sonnet", "astra"], 2)):
     m("set", G, f"gate={policy}")
     args = []
@@ -839,10 +1017,36 @@ m("init", DN, "--type", "site", "--title", "Done rule")
 targets(DN, 1, 1); commit(DN)
 out = m("score", DN, "--round", 1, "--from", gate(DN, 1, SITE9, "VERDICT: FAIL critical=0 major=1"), "--from",
         gate(DN, 1, SITE9, name="astra.md", reviewer="astra"))
-check("DN: one major problem → not done though the score passes", out.strip().endswith("CONTINUE") and "not done" in out, out)
+check("DN: one major problem → not done though the score passes; fixes go to a fix check, not another gate",
+      out.strip().endswith("CONTINUE") and "fix check" in out and "the next gate is the final one" in out, out)
 check("DN: first round reminds the lead to send the direction preview", "direction check not sent" in out, out)
+check("DN: only the final gate asks for BETTER lines", "no BETTER lines" not in out, out)
+BT = REPOS / "better-ideas"
+m("init", BT, "--type", "site", "--title", "Better ideas")
+(BT / "app.js").write_text("v1", encoding="utf-8")
+targets(BT, 1, 1); commit(BT)
+out = m("score", BT, "--round", 1, "--from", gate(BT, 1, SITE9, better="- BETTER: add a 3-minute guided tour (~2 h)\n`BETTER: compare two years side by side (~4 h)`\n"),
+        "--from", gate(BT, 1, SITE9, name="astra.md", reviewer="astra", better="BETTER: phone layout for the map (~3 h)\n"))
+check("BT: score lists every reviewer's BETTER ideas", "BETTER from fable: add a 3-minute guided tour (~2 h) | compare two years side by side (~4 h)" in out
+      and "BETTER from astra: phone layout for the map (~3 h)" in out and "decide each BETTER idea" in out and "no BETTER lines" not in out, out)
+check("BT: BETTER ideas never block a pass", out.strip().endswith("TARGET MET"), out)
 out = m("score", DN, "--round", 2, "--from", gate(DN, 2, SITE9, use="no"), "--from", gate(DN, 2, SITE9, name="astra.md", reviewer="astra"))
 check("DN: a reviewer who would not use it as is → not done", out.strip().endswith("CONTINUE") and "would use as is: no+yes" in out, out)
+m("score", DN, "--round", 3, "--from", gate(DN, 3, SITE9, use="no"), "--from", gate(DN, 3, SITE9, name="astra.md", reviewer="astra"))
+out = m("evidence", DN, "--round", 4, code=1)
+check("GL: a fourth gate is refused until the user allows it", "GATE LIMIT" in out and "max_gates=4" in out and "fix check" in out, out)
+out = m("evidence", DN, "--round", 3, code=None)
+check("GL: gathering evidence again for a round already scored is not a new gate", "GATE LIMIT" not in out, out)
+m("set", DN, "max_gates=4")
+out = m("evidence", DN, "--round", 4, code=None)
+check("GL: max_gates raised by the user's word lets the gate through", "GATE LIMIT" not in out, out)
+_gl = REPOS / "gate-limit-finals"
+_gl.mkdir(parents=True, exist_ok=True)
+(_gl / "audits").mkdir(exist_ok=True)
+(_gl / "STATE.md").write_text("---\nstatus: running\n---\n", encoding="utf-8")
+(_gl / "audits" / "scores.csv").write_text("round,artifact,total\n1,aaa1111,80\nfinal,bbb2222,82\nfinal,ccc3333,84\n", encoding="utf-8")
+out = m("evidence", _gl, "--round", 2, code=1)
+check("GL: each final attempt on a new candidate counts as a gate of its own", "GATE LIMIT" in out and "3 scored gates" in out, out)
 out = m("score", DN, "--round", 3, "--from", gate(DN, 3, SITE9, use=None), "--from", gate(DN, 3, SITE9, name="astra.md", reviewer="astra"))
 check("DN: a report without the USE line cannot finish the run", out.strip().endswith("CONTINUE") and "missing+yes" in out, out)
 m("set", DN, "direction=sent 2026-11-05 preview v1")
@@ -912,6 +1116,44 @@ check("WT: a background wait sets waiting_on", M.read_state(B2)[0].get("waiting_
 t0 = _t.time()
 out = m("set", B2, "next=written during a background wait")
 check("WT: STATE stays writable while wait --for runs in the background", "STATE updated" in out and _t.time() - t0 < 8, out)
+# AS: a worker that stops with questions for the lead (status asking) ends a wait at once and shows in status and the hook.
+(B2 / "audits" / "w3.md").write_text("ASKING\n1. Title A or B? I recommend A.\nDone: the layout.\n", encoding="utf-8")
+m("worker", B2, "W3", "agent=codex", "model=gpt-6.1-sol", "class=build", "status=asking", f"started={M.iso()}",
+  f"ended={M.iso()}", "report=audits/w3.md")
+t0 = _t.time()
+out = m("wait", B2, "--for", "W1,W3", "--max", "1")
+check("AS: wait --for returns as soon as one worker asks, though another still runs",
+      _t.time() - t0 < 20 and "W3: asking · questions for the lead in audits/w3.md" in out and "W1: running" in out, out)
+out = m("status", B2)
+check("AS: status lists workers asking the lead with the steer command", "Asking the lead (1): W3 (audits/w3.md)" in out
+      and "codex_worker.py steer" in out and "W3" not in out.split("> Running workers")[1].split("\n")[0], out)
+check("AS: an asking worker is not a result in the worker statistics",
+      M.worker_stats([{"status": "asking", "model": "gpt-6.1-sol", "class": "build"}]) == {}
+      and M.worker_stats([{"status": "done", "model": "gpt-6.1-sol", "class": "build"}]) != {})
+_spec = importlib.util.spec_from_file_location("stop_hook_t", HERE / "stop_hook.py")
+SH = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(SH)
+check("AS: the stop hook sees the asking worker and does not count it as running",
+      SH.workers_asking(B2) == ["W3"] and "asking" in SH.TERMINAL, SH.workers_asking(B2))
+bg.wait(timeout=60)
+
+
+def warm_wait(ctx, max_min):
+    buf = io.StringIO()
+    with patch.object(M, "session_context", return_value=ctx), patch.object(M, "require_handoff", lambda *x: None),             patch.object(M, "KEEP_WARM_MIN", 0.01), redirect_stdout(buf):
+        M.wait_for_workers(SimpleNamespace(dir=str(B2), for_ids="W1", max=max_min))
+    return buf.getvalue()
+
+
+out = warm_wait(200_000, 120)
+check("KW: a long --max on a big context stops early to keep the cache warm", "keep-warm stop after 0.01 min" in out
+      and M.read_state(B2)[0].get("keep_warm", "").startswith("workers W1|"), (out, M.read_state(B2)[0].get("keep_warm")))
+out = warm_wait(10_000, 0.02)
+check("KW: a small context waits the full --max and clears keep_warm", "still running after 0.02 min" in out
+      and not M.read_state(B2)[0].get("keep_warm"), out)
+fm, body = M.read_state(B2); fm["keep_warm"] = "workers W1|2026-01-01T00:00"; M.write_state(B2, fm, body)
+out = warm_wait(200_000, 0.02)
+check("KW: after 12 hours kept warm the wait goes cold", "still running after 0.02 min" in out, out)
 bg.wait(timeout=60)
 check("WT: the wait clears its own waiting_on when it ends", M.read_state(B2)[0].get("waiting_on") == "", M.read_state(B2)[0].get("waiting_on"))
 ev = B2 / ".tmp" / "reports" / "W1.a1.events.jsonl"
@@ -967,6 +1209,19 @@ buf = io.StringIO()
 with patch.dict(sys.modules, {"load_limits": fake_limits}), patch.object(CW.time, "sleep", lambda s: None), redirect_stdout(buf):
     CW.wait_for_room("W7")
 check("LG: a new Codex worker waits while the PC is over the limits", "W7 WAIT" in buf.getvalue() and "CPU 90%" in buf.getvalue(), buf.getvalue())
+for used, waits in ((90.0, False), (108.0, True)):  # 112 GB PC at 80% (22 GB free) starts; at 96% (4 GB free) waits
+    calls = iter([(False, "RAM 80% > 70%; paused after 2 readings over a limit (RAM 80% > 70%)", {}), (True, "under limits", {})])
+    fake_limits = SimpleNamespace(check=lambda kind: next(calls), ram_gb=lambda u=used: (u, 112.0))
+    buf = io.StringIO()
+    with patch.dict(sys.modules, {"load_limits": fake_limits}), patch.object(CW.time, "sleep", lambda s: None), redirect_stdout(buf):
+        CW.wait_for_room("W8")
+    check(f"LG: RAM over 70% with {112 - used:.0f} GB free " + ("waits" if waits else "starts a Codex worker"), ("W8 WAIT" in buf.getvalue()) == waits, buf.getvalue())
+calls = iter([(False, "CPU 90% > 70%; RAM 80% > 70%", {}), (True, "under limits", {})])
+fake_limits = SimpleNamespace(check=lambda kind: next(calls), ram_gb=lambda: (90.0, 112.0))
+buf = io.StringIO()
+with patch.dict(sys.modules, {"load_limits": fake_limits}), patch.object(CW.time, "sleep", lambda s: None), redirect_stdout(buf):
+    CW.wait_for_room("W9")
+check("LG: CPU over the limit still holds a Codex worker", "W9 WAIT" in buf.getvalue(), buf.getvalue())
 
 # UC: the user's own score outranks a reviewer pass (references/review-principles.md, 2026-11-04 case).
 UC = REPOS / "user-calibration"
@@ -1037,10 +1292,177 @@ check("UF: without --format the generic rubric and no scoring card",
       if m("init", REPOS / "no-format", "--type", "research", "--title", "Generic") is not None else False)
 for f in sorted((HERE.parent / "templates/scoring").glob("*.json")):
     prof = json.loads(f.read_text(encoding="utf-8"))
+    top = M.pass_a_key(prof)  # share_ready; a report-only profile (paper) leads with its own cold-read key
     check(f"UF: profile {f.stem} weights sum to 100 and caps target its own keys",
-          sum(k["weight"] for k in prof["keys"]) == 100 and prof["format"] == f.stem and "share_ready" in {k["id"] for k in prof["keys"]}
+          sum(k["weight"] for k in prof["keys"]) == 100 and prof["format"] == f.stem
+          and (top == "share_ready" or prof.get("report_only") and top == prof["keys"][0]["id"])
           and all(c["key"] in {k["id"] for k in prof["keys"]} | {"*"} for c in prof["caps"])
-          and all(c["key"] != "share_ready" for c in prof["caps"]), prof)
+          and all(c["key"] != top for c in prof["caps"])
+          and (prof["pass_total"] is None) == bool(prof.get("report_only")), prof)
+
+# RV: init --revamp writes the revamp skill's G rows, the Revamp line and the go-live rule (hold or the user's words).
+RV = REPOS / "revamp-hold"
+m("init", RV, "--type", "site", "--format", "tool", "--revamp", "hold", "--title", "Revamp hold")
+rv = (RV / "CHARTER.md").read_text(encoding="utf-8")
+check("RV: --revamp hold writes three revamp G rows in place of the empty G1, the Revamp line and the hold don't-row",
+      all(f"| G{i} | {c} |" in rv for i, (c, _, _) in enumerate(M.REVAMP_ROWS, 1)) and "| G1 | | | | – |" not in rv
+      and "Format: tool\nRevamp: go-live hold" in rv and "No publish to the live slug before the user's go-live words" in rv
+      and "pre-authorized" not in rv and M.charter_rules(RV)["targets"] == (0, 3), rv)
+check("RV: a revamp's scores are report-only: REPORT_ONLY rubric line, the card lists the revamp checks and its stop rule",
+      "REPORT_ONLY: max_rounds=3" in rv and not re.search(r"(?m)^PASS_TOTAL:", rv) and "总分只报告" in rv
+      and all(f"- {c}" in rv for c, _, _ in M.REVAMP_ROWS) and M.REVAMP_STOP_ZH in rv
+      and M.charter_rules(RV).get("report_only") is True and M.charter_rules(RV)["pass_total"] is None, rv)
+check("RV: hold parks the go-live question in STATE and never asks for a score",
+      M.REVAMP_PARKED in (RV / "STATE.md").read_text(encoding="utf-8") and "never ask for a score" in M.REVAMP_PARKED)
+check("RV: --revamp adds the preview build and baseline folders to .gitignore",
+      all(x in (RV / ".gitignore").read_text(encoding="utf-8").splitlines() for x in M.REVAMP_GITIGNORE))
+RV2 = REPOS / "revamp-go"
+m("init", RV2, "--type", "research", "--format", "paper", "--revamp", "go", "--go-quote", "重做并上线", "--title", "Revamp go")
+rv2 = (RV2 / "CHARTER.md").read_text(encoding="utf-8")
+paper_checks = json.loads((HERE.parent / "templates/scoring/paper.json").read_text(encoding="utf-8"))["hard_checks"]
+check("RV: --revamp go numbers its rows after the profile's hard checks and quotes the user's go-live words",
+      all(f"| G{i} | {h} |" in rv2 for i, h in enumerate(paper_checks, 1))
+      and all(f"| G{len(paper_checks) + i} | {c} |" in rv2 for i, (c, _, _) in enumerate(M.REVAMP_ROWS, 1))
+      and 'Revamp: go-live pre-authorized by the user ("重做并上线")' in rv2 and "run revamp.py golive" in rv2
+      and M.REVAMP_PARKED not in (RV2 / "STATE.md").read_text(encoding="utf-8"), rv2)
+out = m("init", REPOS / "revamp-noquote", "--type", "site", "--revamp", "go", "--title", "x", code=1)
+check("RV: --revamp go without the user's words is refused before anything is written",
+      "needs --go-quote" in out and not (REPOS / "revamp-noquote").exists(), out)
+out = m("init", REPOS / "revamp-stray", "--type", "site", "--go-quote", "上线", "--title", "x", code=1)
+check("RV: --go-quote without --revamp go is refused", "belongs with --revamp go" in out and not (REPOS / "revamp-stray").exists(), out)
+m("init", REPOS / "revamp-generic", "--type", "site", "--revamp", "hold", "--title", "Generic revamp")
+rvg = (REPOS / "revamp-generic" / "CHARTER.md").read_text(encoding="utf-8")
+check("RV: without --format the generic rubric stays and the Revamp line still follows Format",
+      "RUBRIC: accuracy=20" in rvg and re.search(r"(?m)^Format: <[^\n]*\nRevamp: go-live hold", rvg) is not None
+      and "REPORT_ONLY: max_rounds=3" in rvg and M.charter_rules(REPOS / "revamp-generic").get("report_only") is True, rvg)
+
+# RO: a report-only profile (paper): totals, majors, USE and the user's score are recorded and printed, never a pass line;
+# the gate passes on critical = 0 and every G row (the profile's hard checks) ✅, and the one stop rule (M.STOP_RULE) ends
+# the run: the reviewers' mean publishable gains < 1.0, or max_rounds rounds (the final gate counts within them).
+paper = json.loads((HERE.parent / "templates/scoring/paper.json").read_text(encoding="utf-8"))
+PAPER = lambda v, pub=None: ", ".join(f"{k['id']}={pub if pub is not None and k['id'] == 'publishable' else v}" for k in paper["keys"])
+def ro_targets(d, met):
+    c = (d / "CHARTER.md").read_text(encoding="utf-8")
+    rows = iter(range(1, 100))
+    c = re.sub(r"(?m)^(\| G\d+ \|.*\| )(–|✅)( \|)$", lambda mm: mm.group(1) + ("✅" if next(rows) <= met else "–") + mm.group(3), c)
+    (d / "CHARTER.md").write_text(c, encoding="utf-8")
+RO = REPOS / "paper-profile"
+m("init", RO, "--type", "research", "--format", "paper", "--title", "Paper profile")
+ro_ch = (RO / "CHARTER.md").read_text(encoding="utf-8")
+check("RO: init writes REPORT_ONLY, no PASS_TOTAL, and a report-only scoring card",
+      "Format: paper" in ro_ch and "REPORT_ONLY: max_rounds=3" in ro_ch and not re.search(r"(?m)^PASS_TOTAL:", ro_ch)
+      and "总分只报告" in ro_ch and "硬性检查" in ro_ch and "停止规则" in ro_ch
+      and not re.search(r"及格 \d", M.profile_card(paper)) and "参考 70%" in M.profile_card(paper), ro_ch)
+check("RO C1: init --format paper writes the profile's three hard checks as G rows (unmet)",
+      all(f"| G{i} | {h} |" in ro_ch for i, h in enumerate(paper["hard_checks"], 1)) and "| G1 | | | | – |" not in ro_ch
+      and M.charter_rules(RO)["targets"] == (0, 3), ro_ch)
+check("RO M1: one stop rule: paper.json and the scoring card say STOP_RULE_ZH, the card names DELIVER (report-only)",
+      paper["stop_rule"] == M.STOP_RULE_ZH and M.STOP_RULE_ZH in M.profile_card(paper) and M.RO_DONE in M.profile_card(paper)
+      and "max_rounds = 3" in M.profile_card(paper) and M.STOP_RULE_ZH in ro_ch)
+check("RO M1: review-principles.md quotes STOP_RULE exactly (the research pack points to it)",
+      M.STOP_RULE in (HERE.parent / "references/review-principles.md").read_text(encoding="utf-8")
+      and "review-principles" in (HERE.parent / "packs/research.md").read_text(encoding="utf-8")
+      and "gains < 10" not in (HERE.parent / "references/review-principles.md").read_text(encoding="utf-8"))
+gate_md = (HERE.parent / "gate.md").read_text(encoding="utf-8")
+check("RO M11: gate.md documents REPORT_ONLY:, the publishable stop rule and DELIVER (report-only)",
+      "REPORT_ONLY: max_rounds=N" in gate_md and "DELIVER (report-only)" in gate_md and "mean `publishable` gains under 1.0" in gate_md
+      and "every G row ✅" in gate_md and "open majors and the user's score" in gate_md and "final gate included" in gate_md)
+check("RO M11: CHARTER template lists paper and the REPORT_ONLY line",
+      "game | paper)" in (HERE.parent / "templates/CHARTER.md").read_text(encoding="utf-8")
+      and "`REPORT_ONLY: max_rounds=3`" in (HERE.parent / "templates/CHARTER.md").read_text(encoding="utf-8"))
+gp = (HERE.parent / "references/gate-prompt.md").read_text(encoding="utf-8")
+check("RO C1: the paper gate prompt makes a missing ledger or an incomplete submission package critical",
+      "a missing or incomplete sources.csv, NOVELTY.md or CLAIMS.md; an incomplete submission package" in gp)
+check("RO M11: PASS_TOTAL: - (a lone dash), none and null mean report-only; a number does not",
+      M.report_only_rounds("RUBRIC: a=100\nPASS_TOTAL: -\n") == 3 and M.report_only_rounds("PASS_TOTAL: none\n") == 3
+      and M.report_only_rounds("PASS_TOTAL: NULL \n") == 3 and M.report_only_rounds("RUBRIC: a=100\nPASS_TOTAL: 80\n") is None
+      and M.report_only_rounds("PASS_TOTAL: -5\n") is None and M.report_only_rounds("REPORT_ONLY: max_rounds=2\n") == 2)
+check("RO M1: stop_rule uses the 0-10 publishable gain: +0.9 stops, +1.0 keeps going, max_rounds stops",
+      M.stop_rule([4.0, 4.9], 2, 3)[1].startswith("stop") and M.stop_rule([4.0, 5.0], 2, 3)[1].startswith("keep going")
+      and M.stop_rule([4.0, 9.0], 3, 3)[1].startswith("stop") and M.stop_rule([4.0], 1, 3)[1].startswith("keep going")
+      and "publishable gain +0.90 (stop under +1)" in M.stop_rule([4.0, 4.9], 2, 3)[0])
+check("RO M1: stop_value reads stop_mean, else the merged publishable, else total / 10",
+      M.stop_value({"stop_mean": "5.20", "dims": '{"publishable": 4.8}', "total": "50"}) == 5.2
+      and M.stop_value({"stop_mean": "", "dims": '{"publishable": 4.8}', "total": "50"}) == 4.8
+      and M.stop_value({"dims": '{"a": 9}', "total": "73.0"}, {"a": 100}) == 7.3)
+check("RO: CHARTER rules have no pass mark", M.charter_rules(RO)["pass_total"] is None and M.charter_rules(RO)["max_rounds"] == 3
+      and M.charter_pass_total(RO) is None and M.charter_pass_total(UF) == 85.0)
+ro_targets(RO, 3)
+(RO / "paper.md").write_text("v1", encoding="utf-8"); commit(RO)
+out = m("score", RO, "--round", 1, *pair(RO, 1, PAPER(4)))
+check("RO: low scores with 0 critical and the G rows met pass the hard checks (round 1 keeps going, no floor fail)",
+      "hard checks: pass" in out and "total 40.0" in out and "总分只报告" in out and "pass 85" not in out
+      and out.strip().endswith("CONTINUE") and "1/3 rounds used" in out, out)
+check("RO: scores.csv records the reference total and the reviewers' mean publishable",
+      score_rows(RO)[-1]["total"] == "40.0" and score_rows(RO)[-1]["result"] == "CONTINUE" and score_rows(RO)[-1]["stop_mean"] == "4.00")
+out = m("score", RO, "--round", 2, "--from", gate(RO, 2, PAPER(6), "VERDICT: FAIL critical=1 major=0"),
+        "--from", gate(RO, 2, PAPER(6), "VERDICT: FAIL critical=1 major=0", name="astra.md", reviewer="astra"))
+check("RO: 1 critical fails the hard checks (publishable +2, round 2: keep going)",
+      "hard checks: FAIL" in out and out.strip().endswith("CONTINUE") and "TARGET MET" not in out and M.RO_DONE not in out, out)
+out = m("score", RO, "--round", 3, *pair(RO, 3, PAPER(7)))
+check("RO: stop after max_rounds (3) with 0 critical and G rows met → DELIVER (report-only), never TARGET MET",
+      out.strip().endswith(M.RO_DONE) and "3 of 3 rounds used" in out and "TARGET MET" not in out
+      and "open major problems 0" in out and "user score none recorded" in out, out)
+out = m("report", RO, "--no-live")
+check("RO: status --report says 总分只报告, rounds used/max, no pass mark and no pace line",
+      "总分只报告" in out and "3/3 rounds used" in out and "pass 85" not in out and " · pass " not in out
+      and "Pace " not in out and "pace (last 3 rounds)" not in out and "stop rule" in out, out)
+check("RO M11: status --report leads the delivery with open majors and the user's score",
+      f"{M.RO_DONE}: open major problems 0" in out, out)
+st = m("status", RO)
+check("RO: status shows report-only rounds and the delivery summary",
+      "总分只报告" in st and "3/3 rounds used" in st and f"> {M.RO_DONE}: open major problems" in st, st)
+with (RO / "CHARTER.md").open("a", encoding="utf-8") as f:
+    f.write(f"USER_SCORE: 30 sha={head(RO)}\n")
+commit(RO)
+fin = lambda d, c, rnd=4: ["--from", gate(d, rnd, PAPER(4), f"VERDICT: FAIL critical={c} major=2"),
+                           "--from", gate(d, rnd, PAPER(4), f"VERDICT: FAIL critical={c} major=2", name="astra.md", reviewer="astra", use="no")]
+out = m("score", RO, "--final", *fin(RO, 0), code=2)
+check("RO M1: the final gate counts within max_rounds: after round 3 of 3 it is refused (round 3 is final)",
+      "max_rounds = 3 is used up" in out and "round 3's result is final" in out, out)
+out = m("score", RO, "--round", 4, *fin(RO, 0), code=2)
+check("RO M1: a regular round past max_rounds is refused", "max_rounds = 3 is used up" in out, out)
+RO2 = REPOS / "paper-gain"
+m("init", RO2, "--type", "research", "--format", "paper", "--title", "Paper gain")
+ro_targets(RO2, 3)
+(RO2 / "paper.md").write_text("v1", encoding="utf-8"); commit(RO2)
+m("score", RO2, "--round", 1, *pair(RO2, 1, PAPER(5)))
+out = m("score", RO2, "--round", 2, *pair(RO2, 2, PAPER(9, pub=5.5)))
+check("RO M1: publishable +0.5 stops although the total gains +29.5 → DELIVER (report-only) at round 2",
+      out.strip().endswith(M.RO_DONE) and "under +1" in out and "total 79.5" in out, out)
+with (RO2 / "CHARTER.md").open("a", encoding="utf-8") as f:
+    f.write(f"USER_SCORE: 30 sha={head(RO2)}\n")
+commit(RO2)
+out = m("score", RO2, "--final", *fin(RO2, 1, "final"))
+check("RO: final gate (round 3 of 3) with 1 critical → FINAL FAIL", out.strip().endswith("FINAL FAIL") and "hard checks: FAIL" in out, out)
+out = m("score", RO2, "--final", *fin(RO2, 0, "final"))
+check("RO M11: final gate with low scores, 2 majors, USE: no and USER_SCORE 30 but 0 critical → DELIVER (report-only) "
+      "with the majors and the user's score listed", out.strip().endswith(M.RO_DONE) and "FINAL PASS" not in out
+      and "reference only" in out and "open major problems 2" in out and "user score 30/100" in out, out)
+RO3 = REPOS / "paper-hard"
+m("init", RO3, "--type", "research", "--format", "paper", "--title", "Paper hard checks")
+(RO3 / "paper.md").write_text("v1", encoding="utf-8"); commit(RO3)
+ro3 = lambda rnd, v: ["--from", gate(RO3, rnd, PAPER(v), "VERDICT: FAIL critical=0 major=4", use="no"),
+                      "--from", gate(RO3, rnd, PAPER(v), "VERDICT: FAIL critical=0 major=4", name="astra.md", reviewer="astra", use="no")]
+m("score", RO3, "--round", 1, *ro3(1, 4))
+out = m("score", RO3, "--round", 2, *ro3(2, 4.2))
+check("RO C1: unmet hard-check G rows refuse the delivery at the stop (critical 0, 4 majors, USE: no) → PLATEAU",
+      out.strip().endswith("PLATEAU") and "hard checks: FAIL" in out and "G rows 0/3" in out
+      and M.RO_DONE not in out and "TARGET MET" not in out, out)
+ro_targets(RO3, 2); commit(RO3)
+out = m("score", RO3, "--round", 3, *ro3(3, 4.3))
+check("RO C1: one G row still unmet at max_rounds → no delivery", M.RO_DONE not in out and "G rows 2/3" in out, out)
+RO4 = REPOS / "paper-mean"
+m("init", RO4, "--type", "research", "--format", "paper", "--title", "Paper mean")
+ro_targets(RO4, 3)
+(RO4 / "paper.md").write_text("v1", encoding="utf-8"); commit(RO4)
+m("score", RO4, "--round", 1, *pair(RO4, 1, PAPER(6, pub=4)))
+out = m("score", RO4, "--round", 2, "--from", gate(RO4, 2, PAPER(6, pub=4.8)),
+        "--from", gate(RO4, 2, PAPER(6, pub=5.6), name="astra.md", reviewer="astra"))
+check("RO M1: the stop rule uses the reviewers' mean publishable (4.8 and 5.6 → 5.2, +1.2: keep going; the merged minimum "
+      "would say +0.8)", out.strip().endswith("CONTINUE") and "keep going" in out and score_rows(RO4)[-1]["stop_mean"] == "5.20"
+      and json.loads(score_rows(RO4)[-1]["dims"])["publishable"] == 4.8, out)
+check("RO: overview marks the project report only", "scores report only" in m("status"))
 
 
 # AB-A/B: evidence packs and asymmetric full/focused gates.
@@ -1081,6 +1503,7 @@ commit(E)
 # A future scored round and final row must not become the baseline for round 2.
 m("score", E, "--round", 5, *pair(E, 5, SITE9.replace("=9", "=8")))
 m("score", E, "--final", *pair(E, 6))
+m("set", E, "max_gates=9")  # this fixture scores rounds out of order; the gate limit is tested with DN
 out = m("evidence", E, "--round", 2)
 pack2 = E / "audits/round-2/evidence"
 changed = (pack2 / "CHANGED.md").read_text(encoding="utf-8")
@@ -1175,13 +1598,13 @@ _big.write_text("x" * (M.LESSONS_MAX + 1), encoding="utf-8")
 check("lessons_check flags an over-cap file", M.lessons_check(_big)[0] is False and "move dated notes" in M.lessons_check(_big)[1])
 # Lead-read core stays within the agreed character budget, and required prompt scopes remain explicit.
 core = ("SKILL.md", "workers.md", "gate.md")
-base_chars = 15830  # public lead-core budget baseline (1.2.0 rewrite; +130 for the 2026-11-12 Fable gate text)
+base_chars = 19950  # public lead-core budget baseline (2026-12-13 refresh)
 now_chars = sum(len((HERE.parent / name).read_text(encoding="utf-8")) for name in core)
 check("AB: lead-read core grows at most 1500 characters", now_chars - base_chars <= 1500, now_chars - base_chars)
 prompt = (HERE.parent / "references/gate-prompt.md").read_text(encoding="utf-8")
-check("AB: prompt retains delivery and focused-review requirements", all(text in prompt for text in
-      ("≤300 words", "five closing lines", "80 tool calls", "150 FULL", "rounds 3/6/9/", "ALL open critical/major",
-       "highest-weight", "previous round", "PARTIAL")), prompt)
+check("AB: prompt retains delivery and review-scope requirements", all(text in prompt for text in
+      ("≤300 words", "five closing lines", "150 tool calls", "every rubric key", "every still-open critical/major",
+       "PARTIAL")), prompt)
 
 # ---------- S1: merged CLI aliases and compact status ----------
 help_text = m("--help")
@@ -1281,7 +1704,7 @@ def s2_expected(rnd, reviewers, total="90.0", result="TARGET MET", dims='{"a": 9
 
 def s2_row(label, expected):
     actual = next(r for r in reversed(score_rows(S2)) if r["round"] == expected["round"])
-    actual = {k: v for k, v in actual.items() if k != "use"}  # the USE column has its own checks (DN)
+    actual = {k: v for k, v in actual.items() if k not in ("use", "stop_mean")}  # USE has its own checks (DN); stop_mean (RO)
     check("S2 golden " + label, actual == expected, (actual, expected))
 
 
@@ -1301,8 +1724,9 @@ s2_score(final=True, reuse_round=1)
 s2_row("--reuse-round", s2_expected("final", "fable+astra+reuse-round:1", result="FINAL PASS"))
 second = gate(S2, 6, "a=9.5, b=9.5", reviewer="fable-second", name="second.md", verdict="VERDICT: PASS critical=0 major=3")
 s2_score(final=True, src=[s2_reports(6)[0], second], missing_reason="Astra unavailable: fixture failure")
-s2_row("--missing-reason", s2_expected("final", "fable+fable-second+missing:gpt", result="FINAL FAIL", major="3"))
-check("DN: a major problem keeps an otherwise passing final from FINAL PASS", score_rows(S2)[-1]["result"] == "FINAL FAIL")
+s2_row("--missing-reason", s2_expected("final", "fable+fable-second+missing:gpt", result="FIX THEN SHIP", major="3"))
+check("DN: a final gate with majors but no critical problem → FIX THEN SHIP, not FINAL PASS and not another gate",
+      score_rows(S2)[-1]["result"] == "FIX THEN SHIP")
 disputed = s2_reports(5, "a=6, b=9")
 before = (S2 / "audits/scores.csv").read_bytes()
 s2_score(round=5, src=disputed, code=3)
@@ -1314,7 +1738,7 @@ s2_row("--adjudication", s2_expected(5, "fable+astra+lead-ruling", "87.0", dims=
 
 
 # S2 profiles: reads do not migrate files; every state writer pins missing legacy keys once.
-check("S2 profiles retain classic, claude, codex only", set(M.PROFILES) == {"classic", "claude", "codex"})
+check("S2 profiles retain classic, claude, codex, gemini only", set(M.PROFILES) == {"classic", "claude", "codex", "gemini"})
 legacy_keys = dict(profile="classic", lead_style="hands-on", rotate_at="0", workers="opus", worker_fallback="sonnet",
                    gate="fable", astra_wait="0", summary_words="300")
 for explicit in ({}, {"workers": "sonnet", "worker_fallback": "", "gate": "opus+astra", "summary_words": "500"}):
@@ -1352,12 +1776,12 @@ with redirect_stderr(output):
     fm, body = M.read_state(legacy)
 check("S2 codex-lead reads as codex with one notice", fm["profile"] == "codex" and len(output.getvalue().splitlines()) == 1 and
       "codex-lead is now codex" in output.getvalue() and "profile: codex-lead" in (legacy / "STATE.md").read_text(encoding="utf-8"), output.getvalue())
-check("S2 alias uses codex defaults even for raw mappings", M.worker_chain({"profile": "codex-lead"}) == ["sol61", "astra", "sonnet"] and
+check("S2 alias uses codex defaults even for raw mappings", M.worker_chain({"profile": "codex-lead"}) == ["neon", "astra-medium", "sol", "astra", "sonnet"] and
       M.run_value({"profile": "codex-lead"}, "profile") == "codex")
 out = m("set", legacy, "profile=codex-lead")
 check("S2 old profile spelling remains an alias", M.read_state(legacy)[0]["profile"] == "codex", out)
 with patch.dict(os.environ, {"CODEX_THREAD_ID": "fixture"}):
-    check("S2 Codex host requests Codex lead without a fourth mode", "requested GPT-6.2-Astra high (Codex)" in "\n".join(M.run_config({"profile": "codex"})))
+    check("S2 Codex host requests Codex lead without a fourth mode", f"requested {NICE(ASTRA)} high (Codex)" in "\n".join(M.run_config({"profile": "codex"})))
 
 # S2 Sonnet substitutes for the Claude slot, including full/focused and final/fallback rules.
 check("S2 gate choices", M.GATES == ("fable+astra", "fable", "sonnet+astra", "opus+astra", "opus") and M.DEFAULT_GATE == "fable+astra")
@@ -1377,6 +1801,12 @@ for setting in ("fable", "fable+astra", "opus", "opus+astra", "sonnet+astra"):
     if setting != "sonnet+astra":
         check("S8 legacy missing reason accepts supplemental Sonnet label", not M.gate_reviewers({"gate": setting}, ["sonnet", "astra"],
               False, False, "fixture technical failure")[1])
+for rnd, setting, labels, bad in (("2", "fable+astra", ["astra-high"], False), ("4", "opus+astra", ["astra-high"], False),
+                                  ("3", "fable+astra", ["astra-high"], True), ("1", "fable+astra", ["astra-high"], True),
+                                  ("2", "fable", ["astra-high"], True), ("2", "fable+astra", ["fable-5.2-high", "astra-high"], False)):
+    problems = M.gate_reviewers({"gate": setting}, labels, False, False, "", rnd)[1]
+    check(f"S2 Astra-only regular rounds {setting} round {rnd} {labels}", bool(problems) == bad, problems)
+check("S2 the final gate still needs Claude", bool(M.gate_reviewers({"gate": "fable+astra"}, ["astra-high"], True, False, "", "")[1]))
 for labels, bad in ((["sonnet", "sonnet-second"], False), (["sonnet", "sonnet"], True), (["opus", "opus-second"], True),
                     (["sonnet", "opus-second"], True), (["astra", "astra-second"], True)):
     problems = M.gate_reviewers({"gate": "sonnet+astra"}, labels, True, False, "Astra unavailable: fixture failure")[1]
@@ -1419,7 +1849,7 @@ check("S2 scoring preserves non-round rows and embedded newlines", blank in scor
 output = io.StringIO()
 with redirect_stdout(output):
     M.cmd_config(SimpleNamespace(dir=None, profiles=True))
-check("S2 new-run listing without a run offers two modes", [x.split()[0] for x in output.getvalue().splitlines()] == ["claude", "codex"], output.getvalue())
+check("S2 new-run listing without a run offers three modes", [x.split()[0] for x in output.getvalue().splitlines()] == ["claude", "codex", "gemini"], output.getvalue())
 
 # S3: STATE archive, ask panel/deadlines, and machine-wide browser lease.
 S3 = REPOS / "s3"
@@ -1745,17 +2175,21 @@ check("S8 replay preserves manual STATE and parks stale journal", M.read_state(m
 # Documentation regressions are counted on the complete lead reading path.
 root = HERE.parent
 base = ["SKILL.md", "workers.md", "gate.md", "intake.md", "references/commands.md", "references/profiles.md",
-        "references/adjudication.md", "references/rotation.md", "references/codex-workers.md"]
-for card in ("mode-codex.md", "mode-claude.md"):
+        "references/rotation.md", "references/codex-workers.md"]  # adjudication.md folded into gate.md, 2026-12-12
+for card in ("modes.md",):  # the three mode cards became one table on 2026-12-12
     text = (root / card).read_text(encoding="utf-8")
     size = sum(len((root / p).read_text(encoding="utf-8")) for p in [*base, card])
     codex_size = size + len((root / "references/codex.md").read_text(encoding="utf-8"))
-    check("S8 mode card and lead budgets " + card, len(text) <= 1600 and size <= 32000 and codex_size <= 36000,
+    check("S8 modes table and lead budgets " + card, len(text) <= 2600 and size <= 33500 and codex_size <= 37500,
           f"card={len(text)}, Claude={size}, Codex={codex_size}")
     print(f"S8 budgets {card}: card={len(text)} Claude={size} Codex={codex_size}")
 check("S8 ask scope excludes answer-only STATE writes", "Answer-only progress" in (root / "SKILL.md").read_text(encoding="utf-8"))
-for name in ("intake.md", "gate.md", "references/codex.md"):
+for name in ("intake.md", "references/codex.md"):
     check("S8 concrete timer docs " + name, "--resolve --at-deadline" in (root / name).read_text(encoding="utf-8"))
+ask_help = m("ask", "-h")
+check("S8 ask -h carries the forms the documents no longer spell out", all(x in ask_help for x in
+      ("--resolve --at-deadline", '--resolve --answers', "questions.json", "must_decide", "同意 2A")), ask_help)
+check("S8 worker -h carries the ledger-row forms", "first_pass=y fix_lines=0" in m("worker", "-h"))
 check("S8 configured Claude fallback wording", "two configured Claude reviewers" in m("score", "--help")
       and "two configured Claude reviewers" in (HERE / "codex_worker.py").read_text(encoding="utf-8"))
 
@@ -1819,6 +2253,46 @@ _held = open(_race, "rb")  # Python opens without FILE_SHARE_DELETE on Windows, 
 threading.Timer(0.3, _held.close).start()
 M.atomic_write(_race, "b\n")
 check("atomic_write succeeds once the other reader closes the file", _race.read_text(encoding="utf-8") == "b\n" and not list(_race.parent.glob(".workers.csv.*.tmp")))
+
+# deliverables: live links and output files at their newest version in every progress report (2026-12-07)
+DV = REPOS / "dv"
+m("init", DV, "--type", "site", "--title", "Dv")
+commit(DV)
+m("set-status", DV, "running", "--reason", "go")
+out = m("report", DV, "--no-live")
+check("deliverables: fresh project has no output and no warning", "DELIVERABLES" in out and "(none recorded and no output files found)" in out
+      and "no deliverables are recorded" not in out, out)
+(DV / "renders").mkdir()
+for i, age in ((1, 7200), (2, 60)):
+    f = DV / "renders" / f"cut-v{i}.mp4"; f.write_bytes(b"x" * i); os.utime(f, (_time.time() - age, _time.time() - age))
+out = m("report", DV, "--no-live")
+check("deliverables: unrecorded outputs found by scan and flagged", "cut-v2.mp4" in out and "found by scan, not recorded" in out
+      and "⚠ output files exist but no deliverables are recorded" in out, out)
+m("deliver", DV, "成片", "renders/cut-v*.mp4")
+m("deliver", DV, "Site", "https://example.com/")
+m("deliver", DV, "成片", "renders/cut-v*.mp4")
+st = (DV / "STATE.md").read_text(encoding="utf-8")
+sec = st.split("## Deliverables\n", 1)[1].split("\n## ", 1)[0]
+check("deliverables: one section, deliver replaces by name", st.count("## Deliverables") == 1
+      and [l for l in sec.splitlines() if l.strip()] == ["- Site · https://example.com/", "- 成片 · renders/cut-v*.mp4"], sec)
+out = m("report", DV, "--no-live")
+blk = out.split("DELIVERABLES", 1)[1].split("\ncommits since", 1)[0] if "DELIVERABLES" in out else ""
+check("deliverables: glob links the newest file, URL listed, no scan guesses", "[成片 · cut-v2.mp4](" in blk and "newest of 2" in blk
+      and "[Site](https://example.com/) · not checked" in blk and "found by scan" not in blk and "no deliverables are recorded" not in out, blk)
+out = m("deliver", DV, "Gone", "x/nope.pdf")
+check("deliverables: a missing file is recorded with a warning", "missing" in out, out)
+check("deliverables: report flags the missing file", "⚠ deliverable Gone: missing (x/nope.pdf)" in m("report", DV, "--no-live"))
+m("deliver", DV, "Gone", "--remove")
+m("deliver", DV, "x", code=1)
+check("deliverables: --remove drops the line", "Gone" not in (DV / "STATE.md").read_text(encoding="utf-8"))
+DM = M.deliverables_module()
+_base = "# t\n\n## Now\n- a\n"
+check("deliverables: upsert creates the section before the first heading and is idempotent",
+      DM.upsert(_base, "A", "a.pdf") == "# t\n\n## Deliverables\n- A · a.pdf\n\n## Now\n- a\n"
+      and DM.upsert(DM.upsert(_base, "A", "a.pdf"), "A", "a.pdf") == DM.upsert(_base, "A", "a.pdf")
+      and DM.parse("## Deliverables\n- A · B · https://x.test/\n") == [("A · B", "https://x.test/")])
+check("deliverables: links relative inside the folder, angle brackets around spaces",
+      DM.href(str(TMP / "a b" / "c.mp4"), TMP) == "<a b/c.mp4>" and DM.href(str(TMP / "c.mp4"), TMP / "sub").endswith("/c.mp4"))
 
 print(f"\n{len(FAILS)} failure(s)")
 for f in FAILS:

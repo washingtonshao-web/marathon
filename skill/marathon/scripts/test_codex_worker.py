@@ -24,12 +24,23 @@ import csv, json, os, stat, subprocess, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 mode = os.environ.get("FAKE_MODE", "ok")
-if mode == "timeout-stdin" and "gpt-6.2-astra" in args:
+ASTRA, SOL = os.environ.get("FAKE_ASTRA", "?"), os.environ.get("FAKE_SOL", "?")   # the roles' current ids, from the test
+if mode == "timeout-stdin" and ASTRA in args:
     time.sleep(90)
 prompt = sys.stdin.read()
 out = args[args.index("-o") + 1] if "-o" in args else None
 model = args[args.index("-m") + 1] if "-m" in args else "?"
 backend = "api" if any('env_key="MARATHON_API_KEY"' in a for a in args) else "subscription"
+# Like real Codex, a thread keeps the provider it started on and a resume under another provider is refused.
+provider = "marathon_api" if "model_provider=marathon_api" in args else "openai"
+registry = Path(os.environ["CODEX_HOME"]) / "fake_threads.json"
+threads = json.loads(registry.read_text(encoding="utf-8")) if registry.exists() else {}
+_print = print
+def print(*parts, **kw):
+    if parts and isinstance(parts[0], str) and '"thread.started"' in parts[0] and "resume" not in args:
+        threads[json.loads(parts[0])["thread_id"]] = provider
+        registry.write_text(json.dumps(threads), encoding="utf-8")
+    _print(*parts, **kw)
 scratch = Path(os.environ["FAKE_SCRATCH"]) if os.environ.get("FAKE_SCRATCH") else None
 scratch_before = scratch.exists() if scratch else False
 if scratch:
@@ -44,6 +55,18 @@ if log:
     ledger = Path("audits/workers.csv")
     rows = list(csv.DictReader(ledger.open(encoding="utf-8"))) if ledger.exists() else []
     open(log, "a", encoding="utf-8").write(json.dumps({"backend": backend, "args": args, "prompt": prompt, "rows": rows, "cwd": str(Path.cwd()), "scratch_before": scratch_before, "candidate": Path("candidate.txt").read_text(encoding="utf-8") if Path("candidate.txt").exists() else ""}) + "\n")
+if "resume" in args and threads.get(args[-2], provider) != provider:
+    with open(Path(os.environ["CODEX_HOME"]) / "fake_refused.txt", "a", encoding="utf-8") as f:
+        f.write(f"{args[-2]} {threads[args[-2]]} -> {provider}\n")
+    print(json.dumps({"type": "error", "message": "thread/resume failed: Cannot change this thread's model provider from "
+                      f"{threads[args[-2]]} to {provider} on resume (code -32600)"}))
+    sys.exit(1)
+if mode == "quota-pair" and backend == "api-pair":
+    # a two-backend provider case the public build does not have
+    print(json.dumps({"type": "thread.started", "thread_id": "thr-intranet"}), flush=True)
+    print(json.dumps({"type": "item.started", "item": {"type": "command_execution"}}), flush=True)
+    print(json.dumps({"type": "error", "message": "insufficient_quota: credit balance too low"}))
+    sys.exit(1)
 if mode == "api-error" and backend == "api":
     if os.environ.get("FAKE_USAGE"):
         print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}))
@@ -58,6 +81,28 @@ if mode == "quota-tools" and backend == "subscription":
 if mode == "limit-sub" and backend == "subscription":
     print(json.dumps({"type": "error", "message": "You've hit your usage limit."}))
     sys.exit(1)
+if mode == "no-model" and model in os.environ.get("FAKE_NO_MODEL", "").split() and backend in os.environ.get("FAKE_NO_MODEL_ON", backend).split():
+    # this backend does not offer the model yet: Codex fails at once, before a thread or a tool
+    print(json.dumps({"type": "error", "message": os.environ.get("FAKE_ERROR") or
+                      "unexpected status 400 Bad Request: {\"detail\":\"The '" + model + "' model is not supported when using Codex with a ChatGPT account.\"}"}))
+    sys.exit(1)
+if mode == "priority":
+    # what a real Codex tree looks like: codex itself, a python child, that child's child, and a shell child
+    probe = ("import os\nif os.name == 'nt':\n    import ctypes\n    from ctypes import wintypes\n"
+             "    k = ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype = wintypes.HANDLE\n"
+             "    k.GetPriorityClass.argtypes = [wintypes.HANDLE]; print(hex(k.GetPriorityClass(k.GetCurrentProcess())))\n"
+             "else:\n    print(os.getpriority(os.PRIO_PROCESS, 0))")
+    sub = lambda argv: subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+    import contextlib, io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        exec(probe, {})
+    seen = {"codex": buf.getvalue().strip(), "child": sub([sys.executable, "-c", probe]),
+            "grandchild": sub([sys.executable, "-c", "import subprocess, sys; print(subprocess.run([sys.executable, '-c', "
+                               f"{probe!r}], capture_output=True, text=True).stdout.strip())"])}
+    if os.name == "nt":
+        seen["shell"] = sub(["powershell", "-NoProfile", "-Command", "[Diagnostics.Process]::GetCurrentProcess().PriorityClass"])
+    Path(os.environ["FAKE_PRI"]).write_text(json.dumps(seen), encoding="utf-8")
 if mode == "hold":
     flag = Path(os.environ["FAKE_HOLD"])
     flag.with_suffix(".ready").touch()
@@ -93,7 +138,7 @@ if mode == "hang-after-done":
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}), flush=True)
     Path(out).write_text("DONE.\nall items met\n", encoding="utf-8")
     time.sleep(90)
-if mode == "limit" or (mode == "astra-limit" and model == "gpt-6.2-astra") or (mode == "sol-limit" and model == "gpt-6.2-sol"):
+if mode == "limit" or (mode == "astra-limit" and model == ASTRA) or (mode == "sol-limit" and model == SOL):
     print(json.dumps({"type": "error", "message": "You've hit your usage limit."}))
     sys.exit(1)
 if mode in ("empty", "turn-only", "network"):
@@ -106,11 +151,11 @@ if mode == "fail-done":
     Path(out).write_text("DONE\nthis attempt actually failed\n", encoding="utf-8")
     sys.exit(1)
 if (mode.startswith("timeout") and mode != "timeout-stdin") or mode == "crash-tools":
-    if mode in ("timeout-empty", "timeout-change") and model != "gpt-6.2-astra":
+    if mode in ("timeout-empty", "timeout-change") and model != ASTRA:
         pass
     else:
         if mode in ("timeout-tools", "crash-tools", "timeout-child"):
-            print(json.dumps({"type": "thread.started", "thread_id": "thr-" + model}), flush=True)
+            print(json.dumps({"type": "thread.started", "thread_id": "thr-" + model + ("" if provider == "openai" else "-api")}), flush=True)
             print(json.dumps({"type": "item.started", "item": {"type": "command_execution"}}), flush=True)
         if mode == "timeout-change":
             Path("changed-" + Path(out).stem + ".txt").write_text("partial work", encoding="utf-8")
@@ -125,10 +170,10 @@ if (mode.startswith("timeout") and mode != "timeout-stdin") or mode == "crash-to
 if mode in ("recovered", "completed-no-status"):
     print("network connection retry recovered; took 503 ms", file=sys.stderr)
     print(json.dumps({"type": "error", "message": "transient connection reset; recovered"}))
-print(json.dumps({"type": "thread.started", "thread_id": "thr-" + model}))
+print(json.dumps({"type": "thread.started", "thread_id": "thr-" + model + ("" if provider == "openai" else "-api")}))
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 50}}))
 if out:
-    message = ("DONE\n" + "Complete evidence. " * 400 + "\nREVIEWER: gpt-6.2-astra-high\nARTIFACT: abcdef\n"
+    message = ("DONE\n" + "Complete evidence. " * 400 + "\nREVIEWER: " + ASTRA + "-high\nARTIFACT: abcdef\n"
                "SCORES: quality=8\nVERDICT: FAIL critical=1 major=2\n") if mode == "gate" else (
                mode.upper() + "\nneeds more work\n" if mode in ("partial", "failed") else "DONE\nall items met\n")
     if mode == "completed-no-status":
@@ -136,6 +181,10 @@ if out:
         message = "Review finished without the required status token.\n"
     if mode == "cleanup-only":
         message = "PARTIAL\nOnly cleanup remained: delete my scratch folder.\n"
+    if mode == "asking":
+        message = "ASKING\n1. The brief asks for a 600 KB page and full-size photos. Shrink the photos or raise the cap? I recommend shrinking.\nDone: the layout.\n"
+    if mode == "narrated":
+        message = "Running the checks now.\nRebuilt the pages, running the last pass.\nDONE\n\nBuilt hello.txt, 3 checks pass.\n"
     open(out, "w", encoding="utf-8").write(message)
 ''', encoding="utf-8")
 CMD = TMP / "fake_codex.cmd"
@@ -149,8 +198,14 @@ CODEX_HOME.mkdir()
 (CODEX_HOME / "config.toml").write_text('[mcp_servers.Example]\ncommand="unused"\n', encoding="utf-8")
 ENV = dict(os.environ, CODEX_HOME=str(CODEX_HOME), CODEX_WORKER_EXE=str(CMD), MARATHON_CLAUDE_HOME=str(TMP / "home"), PYTHONIOENCODING="utf-8",
            MARATHON_REPOS_ROOT=str(TMP / "repos"), MARATHON_OVERVIEW_GLOBS=str(TMP / "repos" / "*"),
-           FAKE_LOG=str(TMP / "calls.jsonl"), MARATHON_NO_LOAD_GATE="1")
+           FAKE_LOG=str(TMP / "calls.jsonl"), MARATHON_NO_LOAD_GATE="1",
+           MARATHON_WORKERS_AUTO="sol")   # a new project has workers=auto; these tests are about the Codex side
 ENV.pop("CLAUDE_CODE_SESSION_ID", None)
+sys.path.insert(0, str(HERE))
+with patch.dict(os.environ, ENV, clear=True):
+    import marathon as M   # noqa: E402  the role table (roles.json): these tests follow whichever Astra and Sol are current
+ASTRA, SOL, LUNA = (M.ROLE_MODEL[k] for k in ("astra", "sol", "luna"))
+ENV.update(FAKE_ASTRA=ASTRA, FAKE_SOL=SOL)
 
 
 def run(script, *args, mode="ok", env=None):
@@ -172,6 +227,7 @@ def check(name, cond, detail=""):
 
 P = TMP / "proj"
 run("marathon.py", "init", P, "--type", "site", "--title", "t", "--anywhere")
+run("marathon.py", "set", P, "workers=sol")   # a new project has workers=auto
 run("marathon.py", "set", P, "codex_backends=subscription")
 with (P / "CHARTER.md").open("a", encoding="utf-8") as f:
     f.write("\nBENCHMARK: none (worker harness test project)\n")  # the first build worker otherwise needs research/benchmark/
@@ -188,25 +244,26 @@ SNAPSHOT = P / ".tmp/gate" / SHA[:7]
 
 out = run("codex_worker.py", "run", P, "--id", "W1", "--brief", P / "brief.md", "--class", "build")
 rows = (P / "audits" / "workers.csv").read_text(encoding="utf-8")
-check("run: DONE line with model and tokens", out.startswith("W1 DONE sol61 (gpt-6.2-sol high)") and "summary" in out, out)
-check("run: ledger row with usage and thread", "W1," in rows and ",codex,gpt-6.2-sol,high,build,done," in rows and "thr-gpt-6.2-sol" in rows
+check("run: DONE line with model and tokens", out.startswith(f"W1 DONE sol ({SOL} high)") and "summary" in out, out)
+check("run: ledger row with usage and thread", "W1," in rows and f",codex,{SOL},high,build,done," in rows and f"thr-{SOL}" in rows
       and ",1000,800,50," in rows, rows)
 call = json.loads((TMP / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
 check("run: full access, json, high effort, prompt footer names the project folder",
       'sandbox_mode="danger-full-access"' in call["args"] and "--json" in call["args"] and "model_reasoning_effort=high" in call["args"]
-      and "The project folder is" in call["prompt"] and ".tmp/reports/W1.full.md" in call["prompt"], call)
+      and "The project folder is" in call["prompt"] and ".tmp/reports/W1.full.md" in call["prompt"]
+      and "Gemini worker habits" not in call["prompt"], call)
 
 out = run("codex_worker.py", "run", P, "--id", "W2", "--brief", P / "brief.md", "--class", "test", mode="sol-limit")
-check("fallback: Sol usage limit → Astra does the job", "W2 DONE astra (gpt-6.2-astra high)" in out and "after fallback from sol61" in out, out)
+check("fallback: Sol usage limit → Astra does the job", f"W2 DONE astra ({ASTRA} high)" in out and "after fallback from sol" in out, out)
 
 out = run("codex_worker.py", "run", P, "--id", "W3", "--brief", P / "brief.md", "--class", "build", mode="limit")
 check("fallback: Codex chain exhausted → FALLBACK sonnet for the lead", out.startswith("W3 FALLBACK sonnet"), out)
 rows = (P / "audits" / "workers.csv").read_text(encoding="utf-8")
 check("fallback row is marked fallback", any(l.startswith("W3,") and ",fallback," in l for l in rows.splitlines()), rows)
 
-run("marathon.py", "set", P, "workers=sol61", "worker_fallback=sonnet")
+run("marathon.py", "set", P, "workers=sol", "worker_fallback=sonnet")
 out = run("codex_worker.py", "run", P, "--id", "W4", "--brief", P / "brief.md", "--class", "build")
-check("STATE workers=sol61 is the primary", "W4 DONE sol61" in out, out)
+check("STATE workers=sol is the primary", "W4 DONE sol" in out, out)
 
 out = run("codex_worker.py", "run", P, "--id", "W5", "--brief", P / "brief.md", "--model", "astra-xhigh", "--class", "gate", "--read-only", "--sha", SHA)
 call = json.loads((TMP / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
@@ -215,7 +272,7 @@ check("explicit model effort, full-access gate", "model_reasoning_effort=xhigh" 
 out = run("codex_worker.py", "steer", P, "--id", "W1", "fix the typo")
 call = json.loads((TMP / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
 rows = (P / "audits" / "workers.csv").read_text(encoding="utf-8")
-check("steer resumes the same thread and adds tokens", "resume" in call["args"] and "thr-gpt-6.2-sol" in call["args"]
+check("steer resumes the same thread and adds tokens", "resume" in call["args"] and f"thr-{SOL}" in call["args"]
       and any(l.startswith("W1,") and ",2000,1600,100," in l for l in rows.splitlines()), (call, rows))
 
 def row(wid):
@@ -243,7 +300,7 @@ check("attempt files survive run, steer and fallback", all((reports / f"{wid}.a{
       for wid, n in (("W1", 1), ("W1", 2), ("W2", 1), ("W2", 2)) for ext in (".md", ".events.jsonl", ".err.txt")))
 check("failed attempt has no promoted summary", not (reports / "W3.md").exists())
 check("successful attempt is promoted exactly", (reports / "W2.md").read_bytes() == (reports / "W2.a2.md").read_bytes())
-check("attempt ends recorded; overall ended absent during fallback", "a1 sol61 ended" in row("W2")["note"]
+check("attempt ends recorded; overall ended absent during fallback", "a1 sol ended" in row("W2")["note"]
       and "a2 astra ended" in row("W2")["note"] and row("W2")["ended"]
       and all(not r["ended"] for c in calls() if "W2.a2.md" in " ".join(c["args"]) for r in c["rows"] if r["id"] == "W2"))
 old = (reports / "W1.md").read_bytes()
@@ -262,14 +319,14 @@ run("marathon.py", "set", P, "profile=codex")
 before = len(calls())
 worker("s10-gate-default", "--class", "gate", mode="limit")
 check("S10 gate default stays Astra; no backward Sol fallback", len(calls()) == before + 1
-      and "gpt-6.2-astra" in calls()[-1]["args"] and row("s10-gate-default")["model"] == "gpt-6.2-astra")
+      and ASTRA in calls()[-1]["args"] and row("s10-gate-default")["model"] == ASTRA)
 worker("s10-astra-override", "--model", "astra")
-check("S10 explicit Astra worker remains available", row("s10-astra-override")["model"] == "gpt-6.2-astra")
+check("S10 explicit Astra worker remains available", row("s10-astra-override")["model"] == ASTRA)
 run("marathon.py", "set", P, "workers=astra")
 worker("s10-astra-state")
-check("S10 STATE Astra worker is respected", row("s10-astra-state")["model"] == "gpt-6.2-astra")
+check("S10 STATE Astra worker is respected", row("s10-astra-state")["model"] == ASTRA)
 
-run("marathon.py", "set", P, "workers=astra", "worker_fallback=sol61,sonnet", "summary_words=517")
+run("marathon.py", "set", P, "workers=astra", "worker_fallback=sol,sonnet", "summary_words=517")
 for mode in ("timeout-tools", "crash-tools", "timeout-child"):
     before = len(calls())
     out = worker(mode, "--minutes", "0.1", mode=mode)
@@ -292,7 +349,7 @@ else:
 check("timeout kills descendant process", child_dead, child_pid)
 
 out = worker("empty-timeout", "--minutes", "0.1", mode="timeout-empty")
-check("timeout with no events or changes falls back", "DONE sol61" in out and row("empty-timeout")["status"] == "done"
+check("timeout with no events or changes falls back", "DONE sol" in out and row("empty-timeout")["status"] == "done"
       and (reports / "empty-timeout.a1.err.txt").exists(), out)
 for mode in ("empty", "network", "timeout-done"):
     out = worker(mode, "--minutes", "0.1", mode=mode)
@@ -344,13 +401,13 @@ for mode in ("timeout-change", "sibling-change"):
     check(f"{mode}: unrelated tree changes cannot stop fallback", "TIMEOUT" not in out and len(calls()) == before + 2
           and row(mode)["status"] == ("done" if mode == "timeout-change" else "fallback"), out)
 for wid, setting, model, expected in (
-        ("gate-default", "sol61,sonnet", "astra", ["gpt-6.2-astra", "gpt-6.2-sol"]),
-        ("gate-sol", "sol61,sonnet", "sol61", ["gpt-6.2-sol"]),
-        ("gate-outside", "sol61,sonnet", "luna", ["gpt-6-luna"]),
-        ("gate-effort", "sol61,sonnet", "astra-xhigh", ["gpt-6.2-astra", "gpt-6.2-sol"]),
-        ("gate-interleaved", "sonnet,sol61", "astra", ["gpt-6.2-astra", "gpt-6.2-sol"]),
-        ("gate-single", "", "astra", ["gpt-6.2-astra"]),
-        ("gate-claude", "sol61,sonnet", "sonnet", [])):
+        ("gate-default", "sol,sonnet", "astra", [ASTRA, SOL]),
+        ("gate-sol", "sol,sonnet", "sol", [SOL]),
+        ("gate-outside", "sol,sonnet", "luna", [LUNA]),
+        ("gate-effort", "sol,sonnet", "astra-xhigh", [ASTRA, SOL]),
+        ("gate-interleaved", "sonnet,sol", "astra", [ASTRA, SOL]),
+        ("gate-single", "", "astra", [ASTRA]),
+        ("gate-claude", "sol,sonnet", "sonnet", [])):
     run("marathon.py", "set", P, f"worker_fallback={setting}")
     before = len(calls())
     out = worker(wid, "--class", "gate", "--model", model, mode="limit")
@@ -358,7 +415,7 @@ for wid, setting, model, expected in (
     check(f"{wid}: only authorized forward Codex models, exhausted status failed", models == expected
           and "ASTRA UNAVAILABLE:" in out and "Normal round: score with --astra-pending; final gate: two configured Claude reviewers (the gate's Claude model: Fable by default) with --missing-reason." in out
           and "FALLBACK sonnet" not in out and row(wid)["status"] == "failed" and row(wid)["ended"], out)
-run("marathon.py", "set", P, "worker_fallback=sol61,sonnet")
+run("marathon.py", "set", P, "worker_fallback=sol,sonnet")
 for flags, message in (([], "--class"), (["--class", "gate"], "--sha is required"),
                        (["--class", "gate", "--sha", "not-a-commit"], "rev-parse")):
     before = len(calls())
@@ -378,9 +435,9 @@ check("build footer keeps prohibition and STATE summary_words", "Do not commit, 
 run("codex_worker.py", "steer", P, "--id", "ops", "repeat authorized operation")
 check("ops steer preserves ops permission", "never commit or push" in calls()[-1]["prompt"] and "Do not commit, push, publish or deploy" not in calls()[-1]["prompt"])
 before = len(calls())
-out = worker("explicit-sol", "--model", "sol61", mode="limit")
+out = worker("explicit-sol", "--model", "sol", mode="limit")
 check("explicit Sol never prepends Astra", "FALLBACK sonnet" in out and len(calls()) == before + 1
-      and calls()[-1]["args"][calls()[-1]["args"].index("-m") + 1] == "gpt-6.2-sol", out)
+      and calls()[-1]["args"][calls()[-1]["args"].index("-m") + 1] == SOL, out)
 before = len(calls())
 out = worker("explicit-luna", "--model", "luna", mode="limit")
 check("model absent from chain keeps only Claude fallbacks", "FALLBACK sonnet" in out and len(calls()) == before + 1, out)
@@ -402,7 +459,7 @@ before = len(calls())
 out = worker("no-fallback", mode="limit")
 check("explicitly empty fallback stops after primary", "no-fallback FAILED" in out and row("no-fallback")["ended"]
       and len(calls()) == before + 1, out)
-run("marathon.py", "set", P, "worker_fallback=sol61,sonnet")
+run("marathon.py", "set", P, "worker_fallback=sol,sonnet")
 
 out = worker("recovered", "--class", "gate", "--out", "audits/recovered.md", mode="recovered")
 check("successful final status wins over recovered warnings/errors", "recovered DONE" in out and row("recovered")["status"] == "done"
@@ -410,7 +467,7 @@ check("successful final status wins over recovered warnings/errors", "recovered 
 large_brief = P / "large-brief.md"
 large_brief.write_text("Large prompt. " * 12000, encoding="utf-8")
 out = run("codex_worker.py", "run", P, "--id", "blocked-stdin", "--brief", large_brief, "--class", "build", "--minutes", "0.1", mode="timeout-stdin")
-check("blocked stdin remains bounded and silent timeout falls back", "blocked-stdin DONE sol61" in out
+check("blocked stdin remains bounded and silent timeout falls back", "blocked-stdin DONE sol" in out
       and "attempt timed out" in (reports / "blocked-stdin.a1.err.txt").read_text(encoding="utf-8"), out)
 for reserved in ("audits/workers.csv", ".tmp/reports/W1.a1.md"):
     before = len(calls())
@@ -453,6 +510,27 @@ for mode, status in (("ok", "done"), ("failed", "failed"), ("cleanup-only", "par
     check(f"scratch terminal policy after {status}, status unchanged", scratch.exists() == (status not in ("done", "failed")) and row(wid)["status"] == status, out)
     check("scratch cleanup retains reports, briefs and sibling scratch", reports.exists() and (P / "brief.md").exists()
           and (sibling / "keep.txt").read_text(encoding="utf-8") == "keep")
+# AS: a worker that stops with questions for the lead keeps its thread and scratch; the lead's steer continues it.
+scratch = P / ".tmp" / "ask-1"
+before = len(calls())
+out = worker("ask-1", mode="asking", env={"FAKE_SCRATCH": str(scratch)})
+r = row("ask-1")
+check("AS: ASKING is recorded as asking, ended, report delivered, scratch and thread kept",
+      r["status"] == "asking" and r["ended"] and r["thread"] and scratch.exists()
+      and (reports / "ask-1.md").read_text(encoding="utf-8").startswith("ASKING\n1.")
+      and "asks the lead: answer with steer" in r["note"], r)
+check("AS: the run line names the steer command", " ASKING " in out and "codex_worker.py steer" in out and "--id ask-1" in out, out)
+prompt = calls()[before]["prompt"]
+check("AS: a build worker's footer allows ASKING and says when", "DONE, PARTIAL, FAILED or ASKING" in prompt
+      and "Ask the lead only when two requirements" in prompt and "up to three numbered questions" in prompt, prompt[-1500:])
+before = len(calls())
+out = run("codex_worker.py", "steer", P, "--id", "ask-1", "Shrink the photos to 1600 px wide and keep the 600 KB cap.",
+          env={"FAKE_SCRATCH": str(scratch)})
+r = row("ask-1")
+check("AS: the answer goes to the same thread and the worker finishes", "Shrink the photos to 1600 px" in calls()[before]["prompt"]
+      and "resume" in calls()[before]["args"] and r["status"] == "done" and not scratch.exists(), out)
+gate_prompt = [c["prompt"] for c in calls() if "write only under" in c["prompt"]]
+check("AS: a gate reviewer cannot answer ASKING", gate_prompt and all("ASKING" not in p for p in gate_prompt))
 scratch = P / ".tmp/scratch-readonly"
 out = worker("scratch-readonly", env={"FAKE_SCRATCH": str(scratch), "FAKE_READONLY": "1"})
 check("read-only SQLite scratch files removed without failing worker", not scratch.exists()
@@ -623,16 +701,43 @@ with patch.object(cw, "snapshot", side_effect=OSError("worktree unavailable")):
         pass
 check("snapshot setup failure finalizes gate row", row("gate-exception")["status"] == "failed" and row("gate-exception")["ended"])
 check("all worker footers forbid independent review", all("Do not start an independent review" in c["prompt"] for c in calls()))
-with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[]), \
+with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[]), patch.object(cw, "store_codex_exes", return_value=[]), \
         patch.object(cw.shutil, "which", return_value="codex.cmd"):
     check("Codex discovery supports PATH npm shim", cw.codex_exe() == "codex.cmd")
 newer, older = TMP / "codex-newer.exe", TMP / "codex-older.exe"
 newer.touch(); older.touch(); os.utime(older, (1, 1))
-with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[newer, older]):
+with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[newer, older]), patch.object(cw, "store_codex_exes", return_value=[]), \
+        patch.object(cw, "path_codex", return_value=None):
     with patch.object(cw, "codex_version", side_effect=lambda x: (0, 166, 0) if x == older else (0, 163, 0)):
         check("higher Codex version beats a newer timestamp", cw.codex_exe() == str(older))
     with patch.object(cw, "codex_version", return_value=()):
         check("unreadable Codex versions fall back to the newest build", cw.codex_exe() == str(newer))
+# 2026-12-12: the newest CLI can be any of the three (desktop bin, Store app, PATH), and only it may offer a new model.
+bin_exe, store_exe, path_exe = (TMP / f"codex-{n}.exe" for n in ("bin", "store", "path"))
+for i, exe in enumerate((bin_exe, store_exe, path_exe)):
+    exe.touch(); os.utime(exe, (100 + i, 100 + i))
+with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[bin_exe]), \
+        patch.object(cw, "store_codex_exes", return_value=[store_exe]), patch.object(cw, "path_codex", return_value=path_exe):
+    for want in (bin_exe, store_exe, path_exe):
+        with patch.object(cw, "codex_version", side_effect=lambda x: (0, 177, 3) if x == want else (0, 171, 0)):
+            check(f"highest Codex version wins wherever it is: {want.stem}", cw.codex_exe() == str(want))
+    with patch.object(cw, "codex_version", return_value=(0, 177, 3)):
+        check("same Codex version: the newer file", cw.codex_exe() == str(path_exe))
+        os.utime(bin_exe, (500, 500))
+        check("same Codex version: the newer file, also when it is the desktop bin", cw.codex_exe() == str(bin_exe))
+    with patch.object(cw, "codex_version", side_effect=lambda x: () if x == path_exe else (0, 171, 0)):
+        check("a PATH codex that cannot run never beats a working build", cw.codex_exe() in (str(bin_exe), str(store_exe)))
+with patch.dict(os.environ, {"CODEX_WORKER_EXE": str(CMD)}), patch.object(cw, "path_codex", side_effect=AssertionError("looked for codex")):
+    check("CODEX_WORKER_EXE still overrides discovery", cw.codex_exe() == str(CMD))
+npm = TMP / "npm"
+wrapped = npm / "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+wrapped.parent.mkdir(parents=True); wrapped.touch(); (npm / "codex.cmd").touch(); (npm / "bare").mkdir(); (npm / "bare" / "codex.cmd").touch()
+with patch.object(cw.shutil, "which", return_value=str(npm / "codex.cmd")):
+    check("PATH npm shim is followed to the binary it wraps (Windows)", cw.path_codex() == (wrapped if os.name == "nt" else npm / "codex.cmd"))
+with patch.object(cw.shutil, "which", return_value=str(npm / "bare" / "codex.cmd")):
+    check("PATH shim without a wrapped binary is used as it is", cw.path_codex() == npm / "bare" / "codex.cmd")
+with patch.object(cw.shutil, "which", return_value=None):
+    check("no codex on PATH", cw.path_codex() is None)
 with patch.object(cw.subprocess, "run", return_value=Mock(stdout="codex-cli 0.166.0-alpha.5.1\n")):
     check("Codex version parses prereleases", cw.codex_version(newer) == (0, 166, 0))
 with patch.object(cw.subprocess, "run", side_effect=OSError("broken")):
@@ -640,9 +745,26 @@ with patch.object(cw.subprocess, "run", side_effect=OSError("broken")):
 word = TMP / "word.md"
 for text, want in (("DONE", "done"), ("DONE.\nx", "done"), ("**DONE.** x", "done"), ("DONE, x", "done"), ("DONE - x", "done"), ("DONE\u2014x", "done"),
                    ("DONE\u3002x", "done"), ("`FAILED`", "failed"), ("# PARTIAL.", "partial"), ("Done: x", "done"), ("", ""), ("Status: DONE", ""),
-                   ("DONEX", ""), ("Partially done", ""), ("Review finished", "")):
+                   ("DONEX", ""), ("Partially done", ""), ("Review finished", ""), ("ASKING", "asking"), ("**ASKING:** 1. A or B?", "asking"),
+                   ("Asking the user is not needed.\nDONE", "done"), ("asking\nx", "")):
     word.write_text(text, encoding="utf-8")
     check(f"status word of {text!r}", cw.status_word(word) == want, cw.status_word(word))
+# A worker that narrates before its status line: the last status line decides, and the report starts there.
+for text, want, report in (
+        ("Running the checks now.\nRebuilt all pages.\nDONE\n\nBuilt x.", "done", "DONE\n\nBuilt x."),
+        ("progress\n**DONE**\nbody", "done", "**DONE**\nbody"),
+        ("progress\n- DONE: built x\nmore", "done", "- DONE: built x\nmore"),
+        ("progress\n## PARTIAL\nitem 2 open", "partial", "## PARTIAL\nitem 2 open"),
+        ("progress\nFAILED: the build needs a key", "failed", "FAILED: the build needs a key"),
+        ("interim\nPARTIAL\nmore work\nDONE\n- FAILED tests: 0", "done", "DONE\n- FAILED tests: 0"),
+        ("I failed to find it.\nFailed to build.\nDone with it.", "", None),
+        ("DONE\nbody\nFAILED: none", "done", None)):
+    got = cw.status_split(text)
+    check(f"status line of {text[:40]!r}", got == (want, text if report is None else report), got)
+out = worker("narrated", mode="narrated")
+check("progress sentences before the status line: DONE, report delivered from the status line, attempt file keeps all",
+      row("narrated")["status"] == "done" and (reports / "narrated.md").read_text(encoding="utf-8").startswith("DONE\n\nBuilt hello.txt")
+      and (reports / "narrated.a1.md").read_text(encoding="utf-8").startswith("Running the checks now."), out)
 out = worker("hang-after-done", mode="hang-after-done", env={"CODEX_WORKER_EXIT_GRACE": "0.5"})
 check("completed turn with a summary is delivered although Codex never exits", row("hang-after-done")["status"] == "done"
       and float(row("hang-after-done")["minutes"]) < 1 and (reports / "hang-after-done.md").exists()
@@ -800,7 +922,7 @@ for error in ("401 Unauthorized", "403 forbidden", "429 rate limit", "503 Servic
     before = len(calls())
     worker("api-error-" + error.split()[0], mode="api-error", env=dict(api_env, FAKE_ERROR=error))
     recent = calls()[before:]
-    check("same model tries api then subscription: " + error, [c["backend"] for c in recent] == ["api", "subscription"] and all("gpt-6.2-astra" in c["args"] for c in recent))
+    check("same model tries api then subscription: " + error, [c["backend"] for c in recent] == ["api", "subscription"] and all(ASTRA in c["args"] for c in recent))
 before = len(calls()); worker("api-model-chain", mode="astra-limit", env=api_env)
 check("all backends before next model", [c["backend"] for c in calls()[before:]] == ["api", "subscription", "api"])
 before = len(calls()); worker("api-gate", "--class", "gate", "--model", "astra", mode="api-error", env=api_env)
@@ -846,6 +968,8 @@ r = row("cap1")
 check("capacity: resumes the same thread with the next Codex model, then DONE",
       "CAPACITY" in out and "cap1 DONE" in out and len(new) == 2 and "resume" in new[1]["args"] and "thr-cap" in new[1]["args"]
       and new[1]["args"][new[1]["args"].index("-m") + 1] != new[0]["args"][new[0]["args"].index("-m") + 1], out)
+check("capacity: resumes on the same backend and provider", new[0]["backend"] == new[1]["backend"] == "subscription"
+      and "starting a new thread" not in out, out)
 check("capacity: failed attempt's usage read from the session log and added to the resumed turn",
       r["status"] == "done" and r["input"] == "6000" and r["cached"] == "4800" and r["output"] == "130", dict(r))
 check("footer: no $skill trigger, context and web rules present",
@@ -854,7 +978,7 @@ check("footer: no $skill trigger, context and web rules present",
 
 # S10: legacy rows without a recorded model use this run's chain; gate rows stay Astra.
 run("marathon.py", "set", P, "profile=codex", "codex_backends=subscription")
-for wid, cls, expected in (("s10-legacy-worker", "build", "gpt-6.2-sol"), ("s10-legacy-gate", "gate", "gpt-6.2-astra")):
+for wid, cls, expected in (("s10-legacy-worker", "build", ASTRA), ("s10-legacy-gate", "gate", ASTRA)):  # workers=auto: Astra medium is the GPT side
     cw.m.upsert_worker(P, wid, {"agent": "codex", "thread": "legacy-thread", "class": cls, "effort": "high",
                               "note": f"sha={SHA}" if cls == "gate" else ""})
     run("codex_worker.py", "steer", P, "--id", wid, "continue")
@@ -862,13 +986,127 @@ for wid, cls, expected in (("s10-legacy-worker", "build", "gpt-6.2-sol"), ("s10-
 run("marathon.py", "set", P, "workers=astra-xhigh")
 cw.m.upsert_worker(P, "s10-legacy-effort", {"agent": "codex", "thread": "legacy-thread", "class": "build", "effort": "high"})
 run("codex_worker.py", "steer", P, "--id", "s10-legacy-effort", "continue")
-check("S10 model-less steer uses run model and recorded effort", row("s10-legacy-effort")["model"] == "gpt-6.2-astra"
+check("S10 model-less steer uses run model and recorded effort", row("s10-legacy-effort")["model"] == ASTRA
       and row("s10-legacy-effort")["effort"] == "high")
-run("marathon.py", "set", P, "workers=gpt-6.2-sol")
+run("marathon.py", "set", P, "workers=" + SOL)
 cw.m.upsert_worker(P, "s10-legacy-alias", {"agent": "codex", "thread": "legacy-thread", "class": "build", "effort": "xhigh"})
 run("codex_worker.py", "steer", P, "--id", "s10-legacy-alias", "continue")
-check("S10 model-less steer normalizes full model alias", row("s10-legacy-alias")["model"] == "gpt-6.2-sol"
+check("S10 model-less steer normalizes full model alias", row("s10-legacy-alias")["model"] == SOL
       and row("s10-legacy-alias")["effort"] == "xhigh")
+
+# S11: a worker lowers its own priority before Codex starts, so Codex and every child inherit below-normal
+# (2026-11-28: laptop's 8 workers ran ~105 processes at Normal, CPU 99%). The worker is started at Normal on purpose,
+# whatever this test runs at; MARATHON_NORMAL_PRIORITY=1 is the opt-out for workers that measure fps or timing.
+def priority_tree(wid, extra=None):
+    pri = TMP / f"{wid}-pri.json"
+    flags = 0x00000020 if os.name == "nt" else 0  # NORMAL_PRIORITY_CLASS
+    subprocess.run([sys.executable, str(HERE / "codex_worker.py"), "run", str(P), "--id", wid, "--brief", str(P / "brief.md"),
+                    "--class", "build"], capture_output=True, timeout=120, stdin=subprocess.DEVNULL, creationflags=flags,
+                   env=dict(ENV, FAKE_MODE="priority", FAKE_PRI=str(pri), **(extra or {})))
+    return json.loads(pri.read_text(encoding="utf-8")) if pri.exists() else {}
+
+
+low = (lambda v: v in ("0x4000", "BelowNormal")) if os.name == "nt" else (lambda v: v.lstrip("-").isdigit() and int(v) >= 10)
+tree = priority_tree("s11-low")
+print("S11 worker tree:", tree)
+check("S11 Codex, its child, grandchild and shell start below-normal", len(tree) >= 3 and all(low(v) for v in tree.values()), tree)
+if os.name == "nt":
+    tree = priority_tree("s11-normal", {"MARATHON_NORMAL_PRIORITY": "1"})
+    check("S11 MARATHON_NORMAL_PRIORITY=1 keeps a measuring worker at Normal",
+          bool(tree) and all(v in ("0x20", "Normal") for v in tree.values()), tree)
+
+# S12 (2026-12-12): a backend that does not offer a role's new model yet. The attempt fails before any tool; the role's
+# previous id (the newest older alias of the same family in roles.json) runs once on the same backend and the ledger
+# says so. A fixture role table (MARATHON_ROLES_FILE) keeps this apart from whichever Astra is current.
+NEW, OLD = "gpt-9.1-astra", "gpt-9-astra"
+NEXT = {"roles": {"astra": {"model": NEW}, "sol": {"model": "gpt-9-sol"}, "luna": {"model": "gpt-8-luna"}},
+        "aliases": {OLD: NEW, "gpt-8.5-astra": OLD, "gpt-9.2-astra": NEW, "gpt-8-sol": "gpt-9-sol", "gpt-8.9-sol": "gpt-9-sol"},
+        "families": {k: r"^gpt-(\d+(?:\.\d+)?)-" + k + "$" for k in ("astra", "sol", "luna")}}
+(TMP / "roles-next.json").write_text(json.dumps(NEXT), encoding="utf-8")
+with patch.object(cw.m, "roles_file", return_value=NEXT):
+    check("S12 previous id: newest older alias of the same family that ends at the role's model",
+          [cw.m.previous_model(x) for x in (NEW, "gpt-9-sol", "gpt-8-luna", OLD, "gemini-4-neon", "")] == [OLD, "gpt-8.9-sol", "", "", "", ""])
+with patch.object(cw.m, "roles_file", return_value={}):
+    check("S12 no role table: no previous id", cw.m.previous_model(ASTRA) == "")
+resolver = next((p for d in HERE.parents if (p := d / "models" / "resolve.py").exists()), None)
+if resolver:   # the same answer as `resolve.py <role> --previous`, on the fixture and on the real table
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("resolve_for_test", resolver)
+    rs = importlib.util.module_from_spec(spec); spec.loader.exec_module(rs)
+    real = rs.load()
+    with patch.object(cw.m, "roles_file", return_value=NEXT):
+        same = all(cw.m.previous_model(r["model"]) == (rs.previous(k, NEXT) or "") for k, r in NEXT["roles"].items())
+    with patch.object(cw.m, "roles_file", return_value=real):
+        same = same and all(cw.m.previous_model(r["model"]) == (rs.previous(k, real) or "") for k, r in real["roles"].items())
+    check("S12 previous id agrees with models/resolve.py --previous", same)
+check("S12 model-unavailable messages are told apart from limits and other failures",
+      all(cw.MODEL_UNAVAILABLE.search(s) for s in (
+          "The 'gpt-9.1-astra' model is not supported when using Codex with a ChatGPT account.", "Model gpt-9.1-astra IS NOT SUPPORTED here",
+          "model gpt-9.1-astra is not available for this group", "gpt-9.1-astra: not supported by any configured account",
+          '{"error":{"code":"model_not_found"}}', "The model `gpt-9.1-astra` does not exist or you do not have access to it."))
+      and not any(cw.MODEL_UNAVAILABLE.search(s) for s in (
+          "You've hit your usage limit.", "429 Too Many Requests", "Selected model is at capacity. Please try a different model.",
+          "thread/resume failed: no rollout found; the thread does not exist", "401 Unauthorized")))
+nm = {"MARATHON_ROLES_FILE": str(TMP / "roles-next.json"), "FAKE_ASTRA": NEW, "FAKE_SOL": "gpt-9-sol", "FAKE_NO_MODEL": NEW}
+pair = lambda c: (c["backend"], c["args"][c["args"].index("-m") + 1])
+run("marathon.py", "set", P, "workers=astra", "worker_fallback=sol,sonnet", "codex_backends=subscription")
+before = len(calls())
+out = worker("nm-sub", mode="no-model", env=nm)
+r = row("nm-sub")
+check("S12 unavailable model: the previous id runs on the same backend", [pair(c) for c in calls()[before:]]
+      == [("subscription", NEW), ("subscription", OLD)] and f"nm-sub DONE astra ({OLD} high)" in out
+      and f"nm-sub MODEL {NEW} is not offered on subscription; trying {OLD} there" in out, out)
+check("S12 ledger names the model that ran and why", r["model"] == OLD and r["status"] == "done" and r["backend"] == "subscription"
+      and f"model {NEW} unavailable on subscription; ran {OLD}" in r["note"] and "a1 astra ended" in r["note"]
+      and "a2 astra ended" in r["note"] and r["input"] == "1000" and r["thread"] == f"thr-{OLD}", dict(r))
+before = len(calls())
+out = run("codex_worker.py", "steer", P, "--id", "nm-sub", "one more fix", mode="no-model", env=nm)
+new = calls()[before:]
+check("S12 steer of a swapped row asks for the role again and lands on the previous id, same thread",
+      [pair(c) for c in new] == [("subscription", NEW), ("subscription", OLD)] and all("resume" in c["args"] and f"thr-{OLD}" in c["args"] for c in new)
+      and row("nm-sub")["status"] == "done" and row("nm-sub")["model"] == OLD and row("nm-sub")["input"] == "2000", out)
+before = len(calls())
+worker("nm-effort", "--model", "astra-xhigh", mode="no-model", env=nm)
+new = calls()[before:]
+check("S12 the previous id keeps the effort that was asked for", [pair(c) for c in new] == [("subscription", NEW), ("subscription", OLD)]
+      and all("model_reasoning_effort=xhigh" in c["args"] for c in new) and row("nm-effort")["effort"] == "xhigh", new)
+for n, error in enumerate(("model gpt-9.1-astra is not available for this group", "gpt-9.1-astra: not supported by any configured account",
+                           '{"error":{"code":"model_not_found","message":"no such model"}}',
+                           "The model `gpt-9.1-astra` does not exist or you do not have access to it.")):
+    before = len(calls())
+    worker(f"nm-text-{n}", mode="no-model", env=dict(nm, FAKE_ERROR=error))
+    check("S12 swap on: " + error[:50], [pair(c) for c in calls()[before:]] == [("subscription", NEW), ("subscription", OLD)]
+          and row(f"nm-text-{n}")["model"] == OLD)
+before = len(calls())
+out = worker("nm-limit", mode="astra-limit", env=nm)
+check("S12 a usage limit is not a missing model: the chain moves on, no previous id", [pair(c) for c in calls()[before:]]
+      == [("subscription", NEW), ("subscription", "gpt-9-sol")] and " MODEL " not in out and "unavailable on" not in row("nm-limit")["note"], out)
+before = len(calls())
+out = worker("nm-none", "--model", "luna", mode="no-model", env=dict(nm, FAKE_NO_MODEL="gpt-8-luna"))
+check("S12 a role with no previous id is not retried", [pair(c)[1] for c in calls()[before:]].count("gpt-8-luna") == 1
+      and not any("-luna" in pair(c)[1] and pair(c)[1] != "gpt-8-luna" for c in calls()[before:]) and " MODEL " not in out, out)
+before = len(calls())
+out = worker("nm-old-id", "--model", OLD, mode="no-model", env=dict(nm, FAKE_NO_MODEL=OLD))
+check("S12 an id that is not a role's current model is never swapped", [pair(c)[1] for c in calls()[before:]].count(OLD) == 1
+      and "gpt-8.5-astra" not in [pair(c)[1] for c in calls()[before:]] and " MODEL " not in out, out)
+other = next(b for b in cw.BACKENDS if b != "subscription")
+run("marathon.py", "set", P, f"codex_backends=subscription,{other}")
+before = len(calls())
+out = worker("nm-both", mode="no-model", env=dict(nm, **api_env, FAKE_NO_MODEL=f"{NEW} {OLD}", FAKE_NO_MODEL_ON="subscription"))
+r = row("nm-both")
+check("S12 previous id unavailable too: one try each, then the backend order goes on with the role's model",
+      [pair(c) for c in calls()[before:]] == [("subscription", NEW), ("subscription", OLD), (other, NEW)]
+      and r["status"] == "done" and r["model"] == NEW and r["backend"] == other and "nm-both DONE astra" in out, out)
+before = len(calls())
+out = worker("nm-second", "--backend", other, mode="no-model", env=dict(nm, **api_env, FAKE_NO_MODEL_ON=other))
+r = row("nm-second")
+check("S12 the swap happens on whichever backend lacks the model", [pair(c) for c in calls()[before:]] == [(other, NEW), (other, OLD)]
+      and r["model"] == OLD and r["backend"] == other and f"model {NEW} unavailable on {other}; ran {OLD}" in r["note"], out)
+before = len(calls())
+out = worker("nm-gate", "--class", "gate", mode="no-model", env=nm)
+check("S12 a gate falls back the same way and the row says which Astra reviewed", [pair(c)[1] for c in calls()[before:]] == [NEW, OLD]
+      and row("nm-gate")["model"] == OLD and row("nm-gate")["status"] == "done", out)
+run("marathon.py", "set", P, "codex_backends=subscription")
 
 print(f"\n{len(FAILS)} failure(s)")
 for f in FAILS:

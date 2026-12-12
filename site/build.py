@@ -1,6 +1,6 @@
 """Build the Marathon pages into site/out/: landing pages (EN, 中文), guides from docs/*.md, the installer zips (Marathon, animation-making).
 They are served at toolkits.falconshire.com/marathon/ (the Falcon Toolkit page build copies site/out there with
-MARATHON_BASE=/marathon). The former address marathon.falconshire.com was deleted on 2026-11-20.
+MARATHON_BASE=/marathon).
 
     SITE_KIT_APPLY=<path to the design kit's apply_kit.py> [MARATHON_BASE=/marathon] python site/build.py
 """
@@ -150,7 +150,7 @@ def main():
         (OUT / "zh" / name).mkdir()
         (OUT / "zh" / name / "index.html").write_text(doc_page(REPO / "docs" / "zh" / f"{name}.md", "zh", dl_href, dl, suffix), encoding="utf-8")
     shutil.copytree(SITE / "src" / "img", OUT / "img")
-    for zname, maker in (("marathon-skill.zip", "tools/make_zip.py"), ("animation-making.zip", "tools/make_animation_zip.py")):
+    for zname, maker in (("marathon-skill.zip", "tools/make_zip.py"), ("animation-making.zip", "the download site's make_animation_zip.py")):
         z = REPO / "dist" / zname
         if not z.exists():
             sys.exit(f"dist/{zname} missing: run {maker} first")

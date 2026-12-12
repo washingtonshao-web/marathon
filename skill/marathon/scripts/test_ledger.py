@@ -360,41 +360,47 @@ print('permission retries passed')
             out = self.cli("set", self.project, "worker_fallback=" + value)
             self.assertNotIn("→ fallback", out)
             models = self.cli("models", self.project)
-            self.assertEqual(len([line for line in models.splitlines() if line.startswith(("primary ", "fallback"))]), 1)
-            self.assertIn("primary  sol61", models)
-        self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'}, 'sol61')))")), ["sol61", "astra", "sonnet"])
+            self.assertEqual(len([line for line in models.splitlines() if line.startswith(("primary ", "fallback", "auto "))]), 2)
+            self.assertIn("auto     astra-medium", models)
+            self.assertIn("auto     neon", models)
+        self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'}, 'sol')))")), ["sol", "astra", "sonnet"])
         self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'}, 'gpt-6.1-sol')))")), ["gpt-6.1-sol", "astra", "sonnet"])
         self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'}, 'luna')))")), ["luna", "sonnet"])
         self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'}, 'sonnet')))")), ["sonnet"])
         self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex','worker_fallback':''}, 'luna')))")), ["luna"])
-        self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'})))")), ["sol61", "astra", "sonnet"])
+        self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'})))")), ["neon", "astra-medium", "sol", "astra", "sonnet"])
+        self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex'}, 'neon')))")), ["neon", "astra-medium", "sol", "astra", "sonnet"])
+        self.assertEqual(json.loads(self.probe("print(json.dumps(m.chain_from({'profile':'codex','workers':'sol'})))")), ["sol", "astra", "sonnet"])
 
     def test_s10_new_chain_astra_override_and_existing_state(self):
-        self.assertIn("workers: sol61", self.read_state())
-        self.assertIn("worker_fallback: astra,sonnet", self.read_state())
+        self.assertIn("workers: auto", self.read_state())
+        self.assertIn("worker_fallback: sol,astra,sonnet", self.read_state())
         chain = lambda: json.loads(self.probe(f"print(json.dumps(m.chain_from(m.read_state(Path({str(self.project)!r}))[0])))"))
-        self.assertEqual(chain(), ["sol61", "astra", "sonnet"])
+        self.assertEqual(chain(), ["neon", "astra-medium", "sol", "astra", "sonnet"])
         config = self.cli("config", self.project)
-        self.assertIn("GPT-6.2-Sol high → fallback GPT-6.2-Astra high → Claude Sonnet 5.5", config)
+        sol, astra, astra_m = json.loads(self.probe(
+            "print(json.dumps([m.describe_model('sol'), m.describe_model('astra'), m.describe_model('astra-medium')]))"))
+        self.assertRegex(f"{sol} | {astra} | {astra_m}", r"^GPT-[\d.]+-Sol high \| GPT-[\d.]+-Astra high \| GPT-[\d.]+-Astra medium$")
+        self.assertIn(f"auto ({astra_m} or Gemini 4 Neon high, by quota) → fallback {sol} → {astra} → Claude Sonnet 5.5", config)
         self.assertIn("Fable 5.2 high + Astra high", config)
         self.cli("set", self.project, "workers=astra")
-        self.assertEqual(chain(), ["astra", "sonnet"])
-        self.state(workers="astra", worker_fallback="sol61,sonnet")
+        self.assertEqual(chain(), ["astra", "sol", "sonnet"])   # the default fallbacks sol, astra, sonnet without the repeat
+        self.state(workers="astra", worker_fallback="sol,sonnet")
         original = (self.project / "STATE.md").read_bytes()
-        self.assertEqual(chain(), ["astra", "sol61", "sonnet"])
+        self.assertEqual(chain(), ["astra", "sol", "sonnet"])
         for command in (("config", self.project), ("models", self.project), ("status", self.project)):
             self.cli(*command)
             self.assertEqual((self.project / "STATE.md").read_bytes(), original)
         self.cli("set", self.project, "next=unrelated update")
-        self.assertEqual(chain(), ["astra", "sol61", "sonnet"])
+        self.assertEqual(chain(), ["astra", "sol", "sonnet"])
         self.assertIn("workers: astra", self.read_state())
-        self.assertIn("worker_fallback: sol61,sonnet", self.read_state())
+        self.assertIn("worker_fallback: sol,sonnet", self.read_state())
         self.cli("set", self.project, "profile=claude")
         self.assertEqual(chain(), ["sonnet", "opus"])
 
     def test_b2_legacy_and_new_profile(self):
         self.assertIn("profile: codex", self.read_state())
-        self.assertIn("primary  sol61", self.cli("models"))
+        self.assertIn("auto     astra-medium", self.cli("models"))
         self.state(profile=None, workers=None, worker_fallback=None)
         text = "No profile chosen yet (older project): running as Classic. Use profile=codex to switch."
         self.assertIn(text, self.cli("config", self.project))
@@ -404,7 +410,7 @@ print('permission retries passed')
         self.assertIn("fallback sonnet", self.cli("models", self.project))
         self.cli("set", self.project, "profile=codex")
         self.assertNotIn(text, self.cli("config", self.project))
-        self.assertIn("primary  sol61", self.cli("models", self.project))
+        self.assertIn("auto     astra-medium", self.cli("models", self.project))
 
     def test_a13_two_phase_and_abort(self):
         self.cli("set-status", self.project, "running", "--reason", "test")
@@ -505,7 +511,7 @@ for n, passed, defects in [(7,0,9), (8,5,0), (10,7,1), (10,6,0), (8,8,2)]:
     text = output(rows(n,passed,defects))
     assert all(h in text for h in ['runs','assessed','1st pass','defects/run','minutes','tokens']), text
     assert all(h not in text for h in ['KEEP CODEX','BEHIND','routing check','vs Opus']), text
-assert m.model_key({{'model':'astra-xhigh'}}) == 'gpt-6.2-astra/xhigh'
+assert m.model_key({{'model':'astra-xhigh'}}) == m.ROLE_MODEL['astra'] + '/xhigh'
 assert m.model_key({{'model':'gpt-6-astra'}}) == 'gpt-6-astra/unspecified'
 unknown = [dict(r, major='') for r in rows(8,0)]
 synthetic = [dict(r, note='bake-off case: result.json') for r in rows(8,0,9)]
@@ -530,6 +536,9 @@ print('production checks passed')
             before = self.read_state()
             out = self.cli('handoff', self.project, '--save-only', '--why', 'checkpoint', '--note', 'next task', session='')
             after = self.read_state()
+            # The only front-matter change a checkpoint makes is its handoff_at stamp (wait checks it, 2026-11-17).
+            self.assertRegex(after.split('---', 2)[1], r'\nhandoff_at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n')
+            before, after = ('\n'.join(l for l in t.split('\n') if not l.startswith('handoff_at: ')) for t in (before, after))
             self.assertEqual(before.split('---', 2)[1], after.split('---', 2)[1])
             self.assertEqual(before.split('## Handoff')[0].rstrip(), after.split('## Handoff')[0].rstrip())
             self.assertIn('checkpoint: checkpoint', after)
@@ -550,8 +559,8 @@ print('production checks passed')
             self.assertIn('Gate requested:', out)
             self.assertNotIn('250k', out)
             self.assertNotIn('80k', out)
-            if profile != 'classic':
-                self.assertIn('first quiet point past 300k', out)
+            if profile != 'codex-lead':
+                self.assertIn('Handoff block kept current past 150k', out)
             if profile == 'codex-lead':
                 self.assertIn('Codex checkpoint: handoff --save-only', out)
             self.assertIn('lead requested', self.cli('config', self.project, '--short'))

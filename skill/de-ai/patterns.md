@@ -1,7 +1,15 @@
 # 去 AI 味：模式清单
 
-Read the sections the script flagged (A for tallies/meta/notes/openers/repeats, B for sentence tells, C when the shape is wrong, D for narration). Sources: blader/humanizer (Wikipedia "Signs of AI writing"), op7418/Humanizer-zh (31 patterns), hardikpandya/stop-slop, plus section A, which those miss.
+Read the sections the script flagged (A for tallies/meta/notes/openers/repeats, B for sentence tells, C when the shape is wrong, D for narration, G for emails and notices). Fix by grade first (next section). Sources: blader/humanizer (Wikipedia "Signs of AI writing"), op7418/Humanizer-zh (31 patterns), hardikpandya/stop-slop, plus section A, which those miss.
 
+
+## Grades: act, combine, or leave
+Over-editing is the most common failure of these tools: they flatten text a person wrote well. So each pattern has a grade.
+- **Act** on one sighting: tally sentences, talking about the document, internal labels (A); inflated words (B3); aphorism endings (B6); an opening that repeats the title or a customer-service tone (B10); English slop words; one stock frame used 3+ times.
+- **Combine**: fix only when the same paragraph has another tell, or the page is over 1.5 tells/1k: 不是X而是Y used once or twice (B1), signposts (B2), threes and four-character runs (B4), 进行/stacked 的/被 (B5), colon labels (B7), dashes (B8), vague attribution (B9), a hedge.
+- **Leave**, never edited on its own, because people write these all the time: one parallel structure; one dash; ordinary connectives (但是、因此、另外, however, so); passive voice in methods; 首先/其次 in a real sequence of steps; a short list whose items really are parallel; the author's own idioms and dialect; direct quotations; sentence length as it is (never force variation to beat a metric).
+- **By register** (SKILL.md step 0). Internal: fragments, X：Y lines, parallel triplets, colloquial asides (真的、咱、别), "！！！", "VS" and "=" are the owner's own habits there, so Leave them. Formal: colloquial asides and exclamation marks (except one closing line) are Act. In every register 值得注意的是、综上、总之, customer-service openings and closings, and English slop words stay Act.
+- **No change is a valid result.** When the script says LEAVE AS IS and the text passes the read-aloud test, say so and return it untouched. Text the owner wrote gets Check mode unless the owner asks for a rewrite.
 
 ## A. The report machine (deliverable level; check these first)
 | Pattern | Looks like | Do instead |
@@ -57,3 +65,58 @@ Missing sections the audience expects (the plenary studies at a congress talk; a
 | Closing hedge | "会议上的比例不能代表全球全年" | Put the one limit where the claim is made, or drop it |
 | Fixes stacked as caveats | Each review round added a clarifying clause | After accuracy fixes, re-read the whole script aloud and rewrite it as speech |
 
+## E. Chat replies (WeChat / IM), from 2026-11-20 blind tests against real public chats
+
+Test: a blind judge (GPT-6 Astra) sees {our reply, the real human's next reply} on the same context and picks the AI one; 50% = cannot tell. Held-out items: about 120 casual (60 raw WeChat/QQ exports, 30 from two Hugging Face personal dumps with loose pairing, 30 Weibo comment chains) and about 80 business (30 business-WeChat from about 5 conversations, 25 JD and 25 Taobao customer-service), drawn from a pool of about 7,500 extracted reply items. A few pairs drop out per run.
+
+**Business (formal but human).** Two bundled rewrites (v14, then v14.1) lowered pick-out from 96% to 64% when the AI had no materials (29 vs 3 items, p < 0.001), and from 80% to 47.5% when it was given the facts the human used, as neutral notes (27 vs 1, p < 0.001). The 64% is the production-like figure; 47.5% is a best case with the answer's facts supplied. Limits: n = 80 (±11 points); single-reply AUC is still 0.62, so a judge reading one reply alone still often tells; a second judge (Claude Fable) picked the AI 100% of the time for both old and new versions, keyed on the human side's platform macros, typos and missing punctuation, so the gain is shown with GPT-6 Astra only; the business-WeChat part rests on 30 items from about 5 conversations and was not scored separately; replies also became 44% shorter (32.9 → 18.5 characters per turn), which may explain part of the gain; the old version was not regenerated, so generation variance in business is unmeasured.
+
+The tells below are the reasons the judge cited for catching business replies. They were fixed together in the two bundles; no row was tested on its own. Use them as a checklist.
+| Tell the judge cited | What v14/v14.1 does instead |
+|---|---|
+| "这个我确认下回您" plus asking for an order number or screenshot | Say who you will ask, plainly ("我问下仓库"), at most once per chat; ask for an order number only when it is really needed |
+| Apology → explanation → solution, "这个情况我很重视", "理解您的心情" | Answer the one thing they care about (what, when) in one sentence |
+| Answering every point; restating their words or earlier facts | Answer the most urgent point; the rest when asked |
+| Unasked conditions and alternatives ("要是……再……", a "一般……不过……也可能……" chain of caveats) | Give the core fact only |
+| Tidy summary of messy facts; generic well-wishes ("路上注意安全") | Fragments are fine ("麦田。", "对的", "好嘞好嘞"); no well-wishes unless on topic |
+| "我这边/我们这边" openings; switching 您 ↔ 你 | Follow their address and keep it |
+| Deferring on general trade knowledge (typical refund times, couriers, how a platform works) | Say general trade knowledge in one hedged clause ("一般两三天"); our own prices, stock, dates, terms and commitments only from the materials |
+Do not imitate platform macros, 亲, typos or missing punctuation to beat a judge: that is what a strong judge keys on, and it costs professionalism.
+
+**Friends and family (casual).** Keep v11.3 (one short message, space pauses, invents freely). Two generations of v11.3 scored 57.5% and 66.4% on the same items (single-reply AUC 0.505, one run). Five prompt variants gave no detectable gain against the regenerated v11.3 (per-item sign tests, all p > 0.1; this test cannot see effects under about 15 points):
+| Variant | Pick-out | Result |
+|---|---|---|
+| 2–3 short messages per reply, stickers, reactions (v12) | 71% | No detectable gain (p = 0.58) |
+| One detail, few questions, no solving (v11.4) | 60% | No detectable gain (p = 0.34) |
+| Sidestep, tease, sticker-only when not asked (v11.5) | 63% | No detectable gain (p = 0.57) |
+| Commas instead of space pauses (v11.3c) | 75% | No detectable gain (p = 0.17) |
+| Occasional one-word reactions (v11.3a) | 73% | No detectable gain (p = 0.27); one-word replies stayed at 0 of 120 |
+Do not add bursts, stickers, sidestepping or one-word reactions by instruction: they were tried and did not help. (Image stickers were dropped from the test data; text emoji codes such as [捂脸] appear in about 7% of the human replies.) What the judge cited when it caught casual replies — too complete, invented realistic specifics ("改了六版"), either/or follow-up questions, echo-confirming ("对 最多就五个小时"), follow-up promises ("问完告诉你"), unasked advice — are worth avoiding, but the fixes tried for them did not measurably help. Family chat was not tested (almost no public data).
+
+**Measuring.** Feature gaps (length, bursts, punctuation, particles, 您, emoji) tracked the judge in business (gap 0.40 → 0.29 → 0.26 as pick-out fell 80 → 62 → 47.5) but not in casual chat (v12 cut the gap 0.35 → 0.30 with no gain): use them to find candidates, and let the blind pair judge decide. In 3 re-judges of the same replies the judge moved ≤5 points; one regeneration of the same prompt moved 8.9 points — so compare versions item by item against a regenerated baseline. Give the AI the facts the human had (as neutral notes), and also test without them: with them you measure style, without them you measure what users will see.
+
+## F. Research papers: content-level signals, from decipher blind rounds r24, r38, r39 (2026-11)
+Three rounds of four AI-written journal papers against matched human papers: one judge rose 3.75 → 5.25, the other stayed at 5.25, the rank never moved, and AI detection stayed at 91–98% (humans 2–6%) even after r38 brought every counted signal down to human levels. Judges named content, not wording. Measure papers with `ai_tells.py <draft> --genre <genre>/baseline.json` (a baseline made with `--make-baseline` from human papers of the genre), then check these by reading. Its suggested genre_fit cap is 10 for 0–3 flags, 8 for 4–5, 6 for 6–7, else 4; on the two human corpora 95–96% of the papers get 10 (2026-11), so a lower cap is worth reading, not proof:
+| Signal | What judges cited | Fix |
+|---|---|---|
+| Algorithmic measurement as the core evidence in a genre that argues from objects and texts | "statistics in place of reading the material" | S0: choose the genre that carries this evidence (digital humanities, quantitative venue), or put the material first and the numbers in support |
+| Only secondhand or web sources | no excavation reports, plates, archives; citations to websites | S1: get the primary sources; log `secondhand` honestly and cite "转引自" |
+| Same skeleton in every paper of a batch | identical section moves and transitions across the four papers | S4: rotate the genre model's skeletons |
+| Unchecked novelty ("首次", "novel", "first") | claims that predecessors had made | S2: novelty check with three outcomes; use the field's own words |
+| Conclusions stronger than the evidence | "可定" on one weak line of evidence; causal words on associations | S3: CLAIMS.md; the conclusion never exceeds the strongest row |
+| Symmetric hedging and tidy limitations section where the genre has none | a "局限" section in a 考释; balanced caveats after every claim | Put limitations where and as long as the genre puts them |
+| Clean, uniform text against OCR'd human scans | text quality itself gave the side away in blind tests | A test artifact: put both sides of a blind comparison through the same conversion; never add typos to the paper |
+Trading content for a lower count loses twice: r39 cut method detail, reproducibility fell from 7 to 4–5, and detection did not drop.
+
+## G. Emails, notices and messages to colleagues
+| Part | Do | Avoid |
+|---|---|---|
+| Subject | The result or the ask: "备份服务器：停用了 3 号和 4 号账号" | "关于……的情况说明", "Update", "Quick question" |
+| First lines | What happened or what you need, in one or two sentences | Background first; "希望你一切都好"; "我写这封邮件是想……"; "I hope this finds you well" |
+| Body | At most 3 short paragraphs: cause and the few numbers the reader acts on → what you did, and how to undo it → what you need from them. Answering someone's questions: a numbered list that follows their points is fine | Full logs, every number, headings, bold, bullet lists where a sentence works |
+| Ask | One ask, with a date when it matters | Several asks; "请知悉" with no action |
+| Close | "谢谢！" or the name, in the recipient's register | "如有任何问题请随时联系"、"期待您的回复"、"希望对你有帮助"、"Please don't hesitate to reach out" |
+
+- Length follows what the reader must do: a status note about 150 字 / 120 words; an ask with evidence at most about 400 字 / 250 words. Long detail goes in an attachment or link.
+- Changed something on someone else's system: say what, when, that nothing else changed, and how to revert it.
+- Write as the sender would talk to this person; an email to a colleague is not a report.

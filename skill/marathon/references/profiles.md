@@ -1,6 +1,6 @@
 # Configuration
 
-New runs: codex (default) or claude; read the mode cards. `config --profiles`: bundles; `config --models`: chain; --name: aliases.
+New runs: codex (default), gemini or claude; read modes.md. `config --profiles`: bundles; `config --models`: chain; --name: aliases.
 
 Worker chains: mode cards. `set <dir> workers=astra` overrides. Classic: legacy-only; first write pins defaults, preserves overrides. codex-lead = codex; host sets lead.
 

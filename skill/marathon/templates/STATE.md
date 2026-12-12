@@ -12,8 +12,8 @@ gate_round: 0
 last_score: 
 ledger_through: 0
 profile: codex
-workers: sol61
-worker_fallback: astra,sonnet
+workers: auto
+worker_fallback: sol,astra,sonnet
 lead_sessions: 
 rotations: 0
 ask_wait: 10
@@ -28,6 +28,9 @@ next: resolve kickoff choices with ask (intake.md)
 # {title}: state
 
 Decisions and Log keep the latest 5 entries each. Older entries move to DECISIONS.md; read it when history is needed.
+Deliverables lists every live link and output file (`marathon.py deliver`); progress reports print them as links.
+
+## Deliverables
 
 ## Now
 

@@ -30,6 +30,18 @@ from contextlib import contextmanager
 import uuid
 from pathlib import Path
 
+def _no_console() -> bool:
+    try:
+        import ctypes
+        return not ctypes.windll.kernel32.GetConsoleCP()
+    except (AttributeError, OSError):
+        return False
+
+
+# CREATE_NO_WINDOW only when this process has no console (pythonw, detached): a child would otherwise flash a new
+# one. With a console (even a hidden one) children share it and keep its code page (65001), so Chinese output survives.
+NO_WINDOW = 0x08000000 if os.name == "nt" and _no_console() else 0
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -39,15 +51,53 @@ REGISTRY = HOME / "marathon" / "active"
 STATUSES = ("intake", "running", "paused", "blocked", "done")
 SETTABLE = {"plateau_round", "auto_resume", "ledger_through", "phase", "progress", "targets_met", "next", "changed", "link", "mode", "budget_hours", "gate_round", "last_score",
             "metrics", "resources", "workers", "worker_fallback", "profile", "lead_style", "rotate_at", "gate", "astra_wait",
-            "summary_words", "astra_pending", "ask_wait", "codex_backends", "direction", "plateau_review"}
+            "summary_words", "astra_pending", "ask_wait", "codex_backends", "direction", "plateau_review", "max_gates"}
 DEFAULT_PASS_TOTAL, DEFAULT_FLOOR, PLATEAU_GAIN, PLATEAU_ROUNDS = 85.0, 8.0, 3.0, 3
+# Gates are for the moments that matter (the user, 2026-12-12): one on the first complete version and one before delivery.
+# A fix is confirmed by a fix check (one worker, FIXED / NOT FIXED per listed problem), not by another gate. Beyond
+# MAX_GATES scored gates a project needs the user's word: `set <dir> max_gates=N`.
+MAX_GATES = 3
+FIX_SHIP = "FIX THEN SHIP"
+# Report-only profiles (paper.json, 2026-11-23): scores, majors, USE and the user's score are reference only; the gate
+# passes on critical = 0 and every G row (init --format paper writes the profile's hard checks as G rows) met. One stop
+# rule: stop when the reviewers' mean `publishable` gains less than STOP_GAIN (of 10) over the previous scored round, or
+# after max_rounds rounds, the final gate included. Without a publishable key the total / 10 stands in. A blind panel's
+# "rank unchanged" condition is the lead's to record.
+STOP_GAIN, DEFAULT_MAX_ROUNDS, STOP_KEY, RO_DONE = 1.0, 3, "publishable", "DELIVER (report-only)"
+STOP_RULE = ("Stop when the mean `publishable` score of the reviewers gains less than 1.0 (of 10) over the previous scored "
+             "round, or after max_rounds (default 3; the final gate counts within them); when the project ran a blind "
+             "panel, also require its rank to be unchanged.")
+STOP_RULE_ZH = ("评审的 publishable 均分比上一轮有分数的一轮涨不到 1.0 分（10 分制）就停，或用满 max_rounds 轮（默认 3 轮，"
+                "最终评审也算在内）；项目做过盲测时，还要盲测排名不变才停")
 SCORING_DIR = Path(__file__).resolve().parent.parent / "templates" / "scoring"  # user-chosen profiles per Format
 
 
 def scoring_profile(fmt: str | None) -> dict | None:
-    """The user's scoring profile for a CHARTER `Format:` (talk, report, tool, film, game), or None when there is none."""
+    """The user's scoring profile for a CHARTER `Format:` (talk, report, tool, film, game, paper), or None when there is none."""
     p = SCORING_DIR / f"{fmt}.json" if fmt and re.fullmatch(r"[a-z]+", fmt) else None
     return json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else None
+
+
+def pass_a_key(p: dict) -> str:
+    """The key the reviewer scores first from a cold read (share_ready; publishable for paper)."""
+    ids = [k["id"] for k in p["keys"]]
+    return "share_ready" if "share_ready" in ids else p.get("pass_a") or ids[0]
+
+
+def report_only_rounds(text: str) -> int | None:
+    """max_rounds when a CHARTER's scores are report-only (a REPORT_ONLY line, PASS_TOTAL: none, or a report_only
+    profile bound by Format:), else None."""
+    m_ = re.search(r"^REPORT_ONLY:[ \t]*(.*)$", text, re.M)
+    if m_:
+        n = re.search(r"max_rounds\s*=\s*(\d+)", m_.group(1))
+        return int(n.group(1)) if n else DEFAULT_MAX_ROUNDS
+    fmt = re.search(r"^Format:\s*([a-z]+)", text, re.M)
+    prof = scoring_profile(fmt.group(1)) if fmt else None
+    if prof and prof.get("report_only"):
+        return int(prof.get("max_rounds") or DEFAULT_MAX_ROUNDS)
+    if re.search(r"^PASS_TOTAL:[ \t]*(none|null|-)[ \t]*$", text, re.M | re.I):
+        return DEFAULT_MAX_ROUNDS
+    return None
 
 
 def profile_rubric(p: dict) -> str:
@@ -56,7 +106,9 @@ def profile_rubric(p: dict) -> str:
     floors = [k for k in keys if k["floor_pct"] / 10 != DEFAULT_FLOOR]
     if floors:
         lines.append("FLOOR: " + ", ".join(f"{k['id']}={k['floor_pct'] / 10:g}" for k in floors))
-    if p["pass_total"] != DEFAULT_PASS_TOTAL:
+    if p.get("report_only") or p.get("pass_total") is None:
+        lines.append(f"REPORT_ONLY: max_rounds={int(p.get('max_rounds') or DEFAULT_MAX_ROUNDS)}")
+    elif p["pass_total"] != DEFAULT_PASS_TOTAL:
         lines.append(f"PASS_TOTAL: {p['pass_total']:g}")
     return "\n".join(lines)
 
@@ -65,11 +117,21 @@ def profile_card(p: dict) -> str:
     """The scoring card every worker brief carries, so builders know how they will be scored."""
     label = {k["id"]: k["label"] for k in p["keys"]}
     top = sorted(p["keys"], key=lambda k: -k["weight"])[:3]
+    ro = p.get("report_only") or p.get("pass_total") is None
     out = [f"## Scoring card (copy into every worker brief; from templates/scoring/{p['format']}.json)",
-           f"你的作品会这样被打分：及格 {p['pass_total']:g} 分；任何一项低于它满分的规定比例都不能通过。", "最看重："]
-    out += [f"{i}. {k['label']}（{k['weight']:g} 分，底线 {k['floor_pct']}%）：{k['full_marks']}" for i, k in enumerate(top, 1)]
+           ("你的作品会这样被打分：总分只报告，不设及格线，各项比例只作参考；交付看硬性检查和停止规则。" if ro else
+            f"你的作品会这样被打分：及格 {p['pass_total']:g} 分；任何一项低于它满分的规定比例都不能通过。"), "最看重："]
+    out += [f"{i}. {k['label']}（{k['weight']:g} 分，{'参考' if ro else '底线'} {k['floor_pct']}%）：{k['full_marks']}"
+            for i, k in enumerate(top, 1)]
+    if ro:
+        out.append("硬性检查（不满足就不交付）：")
+        out += [f"- {h}" for h in p.get("hard_checks") or ["严重问题为 0"]]
+        out.append("停止规则：" + (p.get("stop_rule") or STOP_RULE_ZH) + f"（本项目 max_rounds = {int(p.get('max_rounds') or DEFAULT_MAX_ROUNDS)}）")
+        out.append(f"结果：停止时严重问题为 0、G 行全部达标 → {RO_DONE}，交付总结列出未解决的 major 问题和用户评分")
     if p["caps"]:
-        out.append("会被扣分（该项最多拿到的比例；同一项只按最低的一条封顶，不累加；“愿意拿给…”不受封顶）：")
+        top_key = pass_a_key(p)
+        free = "“愿意拿给…”" if top_key == "share_ready" else f"“{label[top_key]}”"
+        out.append(f"会被扣分（该项最多拿到的比例；同一项只按最低的一条封顶，不累加；{free}不受封顶）：")
         for c in p["caps"]:
             cap = "ai_tells.py 建议的分" if c["max_pct"] == "ai_tells" else f"{c['max_pct']}%"
             out.append(f"- {c['text']} → {label.get(c['key'], '对应项')} 最多 {cap}：{c['note']}")
@@ -79,47 +141,96 @@ def profile_card(p: dict) -> str:
 
 
 GITIGNORE = [".tmp/", "research/raw/", "node_modules/", "__pycache__/", "*.bam", "*.bai", "*.cram", "*.crai", "*.fastq.gz", "*.fq.gz", "*.vcf.gz"]
-CSV_FIELDS = ["round", "date", "reviewers", "artifact", "total", "critical", "major", "result", "dims", "hours", "rubric", "carried", "use"]
+CSV_FIELDS = ["round", "date", "reviewers", "artifact", "total", "critical", "major", "result", "dims", "hours", "rubric", "carried", "use", "stop_mean"]
 DIRECTION_AT = 0.15  # share of the budget after which the lead shows the user a preview and asks about direction (gate.md)
 FORECAST_FIELDS = ["date", "after_round", "hours", "next", "end", "chance"]
 OVERVIEW_GLOBS = [str(root / "*" / "STATE.md") for root in ([Path(os.environ["MARATHON_REPOS_ROOT"])] if os.environ.get("MARATHON_REPOS_ROOT") else [Path.home() / "repos", Path.cwd().parent])]
 # Worker models the user can name (decided 2026-10-19): Codex models run high unless an effort is given ("astra-xhigh");
-# "sonnet" / "opus" mean the current Claude models. Default workers: sol61; fallback chain: astra, then sonnet.
+# "sonnet" / "opus" mean the current Claude models. Default workers: auto (Astra medium or Neon per task, AUTO_WORKERS); fallback chain: sol, then sonnet.
 # 2026-11-19: GPT ids come from an optional models/roles.json (roles astra / sol / luna), so a new release is a one-line
-# change there; "sol" and "sol61" both mean the sol role. ROLES_FALLBACK mirrors roles.json for a copy without it.
-ROLES_FALLBACK = {"astra": ("gpt-6.2-astra", "high"), "sol": ("gpt-6.2-sol", "high"), "luna": ("gpt-6-luna", "high"),
+# change there. 2026-12-07: the version-free name "sol" is the only one shown; "sol61" (named when Sol was 6.1) is a
+# legacy alias read from old STATE files and shown as "sol". ROLES_FALLBACK is the last resort for a copy without
+# roles.json: nothing reads it when the file is there, so its ids may lag a release (2026-12-12).
+ROLES_FALLBACK = {"astra": ("gpt-6.3-astra", "high"), "sol": ("gpt-6.2-sol", "high"), "luna": ("gpt-6-luna", "high"),
                   "opus": ("claude-opus-5-5", "high"), "sonnet": ("claude-sonnet-5-5", "high"),
-                  "fable": ("claude-fable-5-2", "high")}
+                  "fable": ("claude-fable-5-2", "high"), "neon": ("gemini-4-neon", "high")}
+
+
+def roles_file() -> dict:
+    """The first readable models/roles.json on role_models' search path, whole (roles, aliases, families); {} when none.
+    MARATHON_ROLES_FILE names the one file to read instead (tests)."""
+    named = os.environ.get("MARATHON_ROLES_FILE")
+    for p in [Path(named)] if named else [d / "models" / "roles.json" for d in
+                                          [*Path(__file__).resolve().parents, Path.home() / ".claude", Path.home() / ".codex"]]:
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(doc["roles"], dict):
+                return doc
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return {}
 
 
 def role_models() -> dict[str, str]:
     """Role -> model id from models/roles.json (a parent folder, ~/.claude/models or ~/.codex/models), else ROLES_FALLBACK."""
     out = {k: v[0] for k, v in ROLES_FALLBACK.items()}
-    for d in [*Path(__file__).resolve().parents, Path.home() / ".claude", Path.home() / ".codex"]:
-        try:
-            roles = json.loads((d / "models" / "roles.json").read_text(encoding="utf-8"))["roles"]
-            return out | {k: r["model"] for k, r in roles.items() if isinstance(r, dict) and isinstance(r.get("model"), str)}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
-    return out
+    roles = roles_file().get("roles", {})
+    return out | {k: r["model"] for k, r in roles.items() if isinstance(r, dict) and isinstance(r.get("model"), str)}
+
+
+def previous_model(model: str) -> str:
+    """The id a role used before `model`, when `model` is a role's current model: the newest older id of the same family
+    ("families" patterns) among the roles.json aliases that end at it; from an optional models/roles.json.
+    '' when there is none. For a backend that does not offer a new release yet (codex_worker.py)."""
+    doc = roles_file()
+    if model not in {r.get("model") for r in doc.get("roles", {}).values() if isinstance(r, dict)}:
+        return ""
+    aliases = doc.get("aliases") or {}
+
+    def target(key):   # aliases may chain
+        seen = set()
+        while key in aliases and key not in seen:
+            seen.add(key)
+            key = aliases[key]
+        return key
+
+    def version(mid, pattern):
+        g = re.match(pattern, mid or "")
+        return tuple(int(x) for x in g.group(1).split(".")) if g else None
+
+    older = []
+    for pattern in (doc.get("families") or {}).values():
+        if (cur := version(model, pattern)) is not None:
+            older += [(v, k) for k in aliases if (v := version(k, pattern)) is not None and v < cur and target(k) == model]
+    return max(older)[1] if older else ""
 
 
 ROLE_MODEL = role_models()
 # Efforts are marathon's own (high for every Codex worker), not roles.json's defaultEffort.
-MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol61": ("codex", ROLE_MODEL["sol"], "high"),
-                 "sol": ("codex", ROLE_MODEL["sol"], "high"), "luna": ("codex", ROLE_MODEL["luna"], "high"),
+MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol": ("codex", ROLE_MODEL["sol"], "high"),
+                 "sol61": ("codex", ROLE_MODEL["sol"], "high"), "luna": ("codex", ROLE_MODEL["luna"], "high"),
                  "sonnet": ("claude", "sonnet", ""), "opus": ("claude", "opus", ""), "fable": ("claude", "fable", ""),
-                 "haiku": ("claude", "haiku", "")}
-SPOKEN = {"6.1 sol": "sol61", "6.1sol": "sol61", "gpt-6.1-sol": "sol61", "6.1 " + "sonnet": "sol61", "sol 6.1": "sol61",
+                 "haiku": ("claude", "haiku", ""),
+                 # Gemini 4 Neon through the Antigravity CLI (agy), on this computer's own Google sign-in.
+                 "neon": ("agy", ROLE_MODEL["neon"], "high")}
+SPOKEN = {"sol61": "sol", "6.1 sol": "sol", "6.1sol": "sol", "gpt-6.1-sol": "sol", "6.1 " + "sonnet": "sol", "sol 6.1": "sol",
+          "6.2 sol": "sol", "6.2sol": "sol", "sol 6.2": "sol", "6.2 sonnet": "sol",
           "gpt-6-astra": "astra", "gpt-6-sol": "sol", "gpt-6-luna": "luna", "sonnet 5.5": "sonnet", "opus 5.5": "opus"}
-SPOKEN.update({ROLE_MODEL["astra"]: "astra", ROLE_MODEL["sol"]: "sol61", ROLE_MODEL["luna"]: "luna"})
+SPOKEN.update({ROLE_MODEL["astra"]: "astra", ROLE_MODEL["sol"]: "sol", ROLE_MODEL["luna"]: "luna", ROLE_MODEL["neon"]: "neon",
+               "neon 4": "neon", "neon4": "neon", "neo": "neon", "gemini": "neon", "gemini 4": "neon", "gemini 4 neon": "neon",
+               "gemini-4-neon": "neon", "gemini neon": "neon"})
 CODEX_BACKENDS = ("subscription", "api")
 DEFAULT_CODEX_BACKENDS = "subscription"
 SPOKEN.update({"api": "api", "subscription": "subscription", "订阅": "subscription", "local": "subscription", "本地": "subscription"})
 # This PC's order for every project without its own codex_backends; `marathon.py backends <first>` writes it (2026-11-09).
 BACKENDS_FILE = HOME / "codex-backends.txt"
 BACKEND_PRESETS = {"subscription": "subscription,api", "api": "api,subscription"}
-DEFAULT_WORKERS, DEFAULT_FALLBACK = "sol61", "astra,sonnet"
+DEFAULT_WORKERS, DEFAULT_FALLBACK = "sol", "astra,sonnet"
+# 2026-12-12: workers=auto has no fixed primary: each task goes to the GPT or the Neon worker, whichever subscription
+# would waste more of its weekly quota at the reset (codex_worker.py auto_pick). The chain below lists both; the pick
+# enters it there. 2026-12-13 (owner): the GPT side is GPT-6.3 Astra medium instead of Sol high (faster, fewer
+# regressions in our test, similar ChatGPT quota); Sol becomes the first fallback.
+AUTO_WORKERS, AUTO_PAIR = "auto", ("neon", "astra-medium")
 # Run modes the user picks by name (2026-10-19). A profile sets a bundle of keys; any key can be changed afterwards.
 # 2026-11-12: Claude reviews moved to Fable 5.2 high (the owner works with Opus 5.5, so the reviewer is another model).
 # The opus gates stay valid as an explicit choice; every default and profile uses fable.
@@ -135,18 +246,24 @@ PROFILES = {
     "classic": {"name": "Classic", "about": "the lead also does hands-on work; Opus/Sonnet workers; Fable gate (Opus until 2026-11-12), Astra at the final gate. Uses the most Claude quota: workers are ~89% of Claude tokens in a run",
                 "keys": {"profile": "classic", "lead_style": "hands-on", "rotate_at": "0", "workers": "opus", "worker_fallback": "sonnet",
                          "gate": "fable", "astra_wait": "0", "summary_words": "300"}},
-    "claude": {"name": "All Claude", "about": "Claude only: thin rotating Opus lead, Sonnet workers, Fable gate. Workers stay on Claude quota (~89% of a run's Claude tokens)",
+    "claude": {"name": "All Claude", "about": "Claude only: thin Opus lead, Sonnet workers, Fable gate. Workers stay on Claude quota (~89% of a run's Claude tokens)",
                "keys": {"profile": "claude", "lead_style": "thin", "rotate_at": "300", "workers": "sonnet", "worker_fallback": "opus",
                         "gate": "fable", "astra_wait": "0", "summary_words": "300"}},
-    "codex": {"name": "Codex workers", "about": "default: thin rotating lead (Claude or Codex host), GPT-6.2-Sol high workers (Astra optional), Fable + Astra gate",
-              "keys": {"profile": "codex", "lead_style": "thin", "rotate_at": "300", "workers": "sol61", "worker_fallback": "astra,sonnet",
+    "codex": {"name": "Codex workers", "about": "default: thin lead (Claude or Codex host), each task to GPT Astra medium or Gemini 4 Neon high, whichever subscription would waste more quota at its reset (Sol high, Astra high, then Sonnet as fallbacks), Fable + Astra gate",
+              "keys": {"profile": "codex", "lead_style": "thin", "rotate_at": "300", "workers": AUTO_WORKERS, "worker_fallback": "sol,astra,sonnet",
                        "gate": "fable+astra", "astra_wait": "10", "summary_words": "300"}},
+    # Gemini 4 Neon high workers on this computer's Google sign-in (agy),
+    # falling back to the Codex chain. Gates stay Fable + Astra: neither built the work.
+    "gemini": {"name": "Gemini workers", "about": "thin lead, Gemini 4 Neon high workers (your Google subscription through agy) → Sol → Astra → Sonnet, Fable + Astra gate",
+               "keys": {"profile": "gemini", "lead_style": "thin", "rotate_at": "300", "workers": "neon", "worker_fallback": "sol,astra,sonnet",
+                        "gate": "fable+astra", "astra_wait": "10", "summary_words": "300"}},
 }
 DEFAULT_PROFILE = "codex"
 LEGACY_PROFILE = "classic"
 RUN_KEYS = {"profile", "lead_style", "rotate_at", "workers", "worker_fallback", "gate", "astra_wait", "summary_words", "mode", "codex_backends"}
 SPOKEN_PROFILES = {"经典": "classic", "原来": "classic", "全 claude": "claude", "全claude": "claude", "全 " + "cloud": "claude",
-                   "codex 工人": "codex", "codex": "codex", "主 codex": "codex", "主codex": "codex", "codex-lead": "codex"}
+                   "codex 工人": "codex", "codex": "codex", "sol/neon 工人": "codex", "astra/neon 工人": "codex", "默认": "codex", "默认模式": "codex", "主 codex": "codex", "主codex": "codex", "codex-lead": "codex",
+                   "gemini": "gemini", "gemini 工人": "gemini", "gemini 模式": "gemini", "neon": "gemini", "neon 模式": "gemini"}
 
 
 def run_value(fm: dict, key: str) -> str:
@@ -191,21 +308,34 @@ def cmd_backends(a) -> None:
             BACKENDS_FILE.write_text(value + "\n", encoding="utf-8")
     saved = saved_backends()
     names = {"subscription": "subscription", "api": "API"}
-    order = saved or DEFAULT_CODEX_BACKENDS
+    order = saved or run_value({}, "codex_backends")
     print(f"codex_backends {order} ({' → '.join(names[n] for n in order.split(','))}; "
           f"{'set in ' + str(BACKENDS_FILE) if saved else 'default'})")
 
 
-MODEL_NICE ={"gpt-6-astra": "GPT-6-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6-sol": "GPT-6-Sol", "gpt-6-luna": "GPT-6-Luna",
-              "sonnet": "Claude Sonnet 5.5", "opus": "Claude Opus 5.5", "fable": "Claude Fable 5.2", "haiku": "Claude Haiku 5.5"}
-MODEL_NICE.update({m: re.sub(r"^gpt-(\d+(?:\.\d+)?)-([a-z]+)$", lambda g: f"GPT-{g[1]}-{g[2].title()}", m)
-                   for m in ROLE_MODEL.values() if m.startswith("gpt-")})  # current role models, e.g. GPT-6.2-Astra
-CODEX_LEAD = MODEL_NICE[MODEL_ALIASES["astra"][1]] + " high (Codex)"
+# Display names. Only the Claude names are a table: a GPT or Gemini id is named from its own text (nice_model), so an old
+# ledger id and next month's release both read right with no entry here.
+MODEL_NICE = {"sonnet": "Claude Sonnet 5.5", "opus": "Claude Opus 5.5", "fable": "Claude Fable 5.2", "haiku": "Claude Haiku 5.5"}
+
+
+def nice_model(model: str, default: str | None = None) -> str:
+    """'gpt-6.1-sol' -> 'GPT-6.1-Sol', 'gemini-4-neon' -> 'Gemini 4 Neon', 'opus' -> 'Claude Opus 5.5'; any other
+    text -> default (itself when no default is given)."""
+    if model in MODEL_NICE:
+        return MODEL_NICE[model]
+    if (g := re.fullmatch(r"gpt-(\d+(?:\.\d+)?)-([a-z]+)", model or "")):
+        return f"GPT-{g[1]}-{g[2].title()}"
+    if (g := re.fullmatch(r"gemini-(\d+(?:\.\d+)?)-([a-z]+)", model or "")):
+        return f"Gemini {g[1]} {g[2].title()}"
+    return model if default is None else default
+
+
+CODEX_LEAD = nice_model(MODEL_ALIASES["astra"][1]) + " high (Codex)"
 
 
 def describe_model(name: str) -> str:
     agent, model, eff = resolve_model(name)
-    return MODEL_NICE.get(model, model) + (f" {eff}" if eff else "")
+    return nice_model(model) + (f" {eff}" if eff else "")
 
 
 def model_name(name: str, claude_prefix: bool = False) -> str:
@@ -220,8 +350,11 @@ def model_name(name: str, claude_prefix: bool = False) -> str:
     m = re.match(r"gpt-(\d+(?:\.\d+)?)-([a-z]+)", n)
     if m:
         return f"GPT-{m[1]}-{m[2].title()}{eff}"
+    m = re.match(r"gemini-(\d+(?:\.\d+)?)-([a-z]+)", n)
+    if m:
+        return f"Gemini {m[1]} {m[2].title()}{eff}"
     base = SPOKEN.get(n.split("-")[0], n.split("-")[0])
-    return MODEL_NICE.get(MODEL_ALIASES[base][1], base) + eff if base in MODEL_ALIASES else (name or "?")
+    return nice_model(MODEL_ALIASES[base][1], base) + eff if base in MODEL_ALIASES else (name or "?")
 
 
 def run_config(fm: dict, short: bool = False) -> list[str]:
@@ -233,14 +366,14 @@ def run_config(fm: dict, short: bool = False) -> list[str]:
     lead = CODEX_LEAD if codex_host else "Claude Opus 5.5"
     lead = f"verified {fm['lead_verified']}" if fm.get("lead_verified") else f"requested {lead}"
     thin = run_value(fm, "lead_style") != "hands-on"
-    rot = int(run_value(fm, "rotate_at") or 0)
-    rot = 300 if rot == 150 else rot  # the old default counts as 300k (stop_hook.py)
     gate = run_value(fm, "gate") or DEFAULT_GATE
     wait = int(run_value(fm, "astra_wait") or 0)
     gate_txt = GATE_REVIEWER[gate_claude(gate)] + (" + Astra high" if gate.endswith("+astra") else " (final adds Astra)")
     if gate.endswith("+astra"):
         gate_txt += f"; Astra late after {wait} min → go on with {gate.split('+')[0].title()}, merge Astra when it lands" if wait else "; always wait for Astra"
-    workers = describe_model(chain[0]) + (" → fallback " + " → ".join(describe_model(n) for n in chain[1:]) if chain[1:] else "")
+    lead_n = len(AUTO_PAIR) if auto_workers(fm) else 1   # auto: the first two are the choice, not a primary and its fallback
+    workers = ((f"auto ({' or '.join(describe_model(n) for n in reversed(chain[:lead_n]))}, by quota)" if lead_n > 1 else describe_model(chain[0]))
+               + (" → fallback " + " → ".join(describe_model(n) for n in chain[lead_n:]) if chain[lead_n:] else ""))
     notices = (["No profile chosen yet (older project): running as Classic. Use profile=codex to switch."]
                if "profile" not in fm else [])
     if fm.get("handoff_pending"):
@@ -248,9 +381,10 @@ def run_config(fm: dict, short: bool = False) -> list[str]:
     if short:
         return [f"⚙ {prof['name']} · lead {lead}{' thin' if thin else ' hands-on'} · workers requested {workers} · backends {run_value(fm, 'codex_backends')} · gate requested {gate_txt.split(';')[0]}"
                 + (" · " + " · ".join(notices) if notices else "")]
-    rotation = f"requested: rotate at the first quiet point past {rot}k tokens" if thin and rot else "no rotation requested"
-    if codex_host:
-        rotation += "; Codex checkpoint: handoff --save-only"
+    # rotate_at is legacy: a Claude lead no longer moves to a fresh session by itself (references/rotation.md, 2026-11-17)
+    rotation = ("Codex checkpoint: handoff --save-only" if codex_host else
+                f"one session: Claude Code compacts it, marathon's hooks re-anchor it; Handoff block kept current past "
+                f"{_hook_module().ANCHOR_MIN_K}k")
     return notices + [f"Run config · {prof['name']} (profile {prof_key})",
             f"- Lead: {lead}; {'thin' if thin else 'hands-on'}; {rotation}",
             f"- Workers requested: {workers}; summaries ≤{run_value(fm, 'summary_words') or 300} words",
@@ -263,6 +397,8 @@ def resolve_model(name: str) -> tuple[str, str, str]:
     n = name.strip().lower()
     if (m := re.fullmatch(r"gpt-\d+(?:\.\d+)?-(astra|sol|luna)", n)):
         return "codex", n, MODEL_ALIASES[m[1]][2]
+    if (m := re.fullmatch(r"gemini-\d+(?:\.\d+)?-(neon)(?:-(low|medium|high|xhigh))?", n)):
+        return "agy", n.removesuffix("-" + m[2]) if m[2] else n, m[2] or MODEL_ALIASES[m[1]][2]
     n = SPOKEN.get(n, n)
     base, _, effort = n.partition("-")
     if base not in MODEL_ALIASES or effort not in ("", "low", "medium", "high", "xhigh", "max"):
@@ -271,11 +407,24 @@ def resolve_model(name: str) -> tuple[str, str, str]:
     return agent, model, (effort or eff)
 
 
+def auto_workers(fm: dict) -> bool:
+    return (run_value(fm, "workers") or DEFAULT_WORKERS).strip().lower() == AUTO_WORKERS
+
+
 def worker_chain(fm: dict) -> list[str]:
-    """Primary worker model first, then the fallbacks, as STATE says (defaults when unset)."""
-    names = [run_value(fm, "workers") or DEFAULT_WORKERS] + run_value(fm, "worker_fallback").split(",")
+    """Primary worker model first, then the fallbacks, as STATE says (defaults when unset). workers=auto: Neon, Astra medium,
+    then the fallbacks; a task's pick enters this chain at its own place (chain_from), so Neon keeps Astra behind it."""
+    primary = run_value(fm, "workers") or DEFAULT_WORKERS
+    fallback = run_value(fm, "worker_fallback")
+    if auto_workers(fm):
+        names = list(AUTO_PAIR) + fallback.split(",")
+    else:
+        if "worker_fallback" not in fm and resolve_model(primary)[0] == "agy":   # "workers 换成 Neon" keeps the Codex chain behind it
+            fallback = PROFILES["gemini"]["keys"]["worker_fallback"]
+        names = [primary] + fallback.split(",")
     out = []
     for n in (x.strip() for x in names if x.strip()):
+        n = "sol" if n.lower() == "sol61" else n  # legacy name in older STATE files
         resolved = resolve_model(n)
         if resolved not in [resolve_model(x) for x in out]:
             out.append(n)
@@ -287,7 +436,7 @@ def chain_from(fm: dict, explicit_model: str | None = None) -> list[str]:
     chain = worker_chain(fm)
     if not explicit_model:
         return chain
-    role = lambda r: (r[0], model_role(r[1]), r[2])  # gpt-6.1-sol and sol61 (gpt-6.2-sol) are one step: the sol role
+    role = lambda r: (r[0], model_role(r[1]), r[2])  # gpt-6.1-sol and sol (gpt-6.2-sol) are one step: the sol role
     model = role(resolve_model(explicit_model))
     for i, name in enumerate(chain):
         if role(resolve_model(name)) == model:
@@ -511,7 +660,7 @@ def claim(d: Path, new_run: bool) -> str:
     return ("handoff complete; " if complete else "") + f"auto-continue armed for session {p.stem[:8]} (run {info['run']}, {info['blocks']} continues so far); {set_hook(True)}" + quota_watch_line(p.stem, d)
 
 
-QUOTA_DIR = Path.home() / ".claude" / "quota-watch"
+QUOTA_DIR = HOME / "quota-watch"
 RESUME_LATE_MIN = 15   # a resume this long after the reset is flagged; the watcher wakes at +3 min
 _RESUME_CACHE: dict = {}
 
@@ -527,8 +676,8 @@ def auto_resume_off(fm: dict) -> bool:
 
 
 def armed(sid: str | None) -> int:
-    qw = qw_module()
-    return sum(qw.live(QUOTA_DIR / sid / f"slot-{i}", 60) for i in range(1, qw.SLOTS + 1)) if sid else 0
+    """Watchers that can still wake the session: a watcher whose Claude Code process has ended does not count."""
+    return qw_module().armed(QUOTA_DIR / sid) if sid else 0
 
 
 def usage_limit_stops(fm: dict) -> list[dict]:
@@ -581,6 +730,13 @@ def resume_status(fm: dict) -> tuple[str, list[str]]:
         e = late[-1]
         flags.append(f"usage-limit resume late: reset {hm(e['reset'])} → resumed {hm(e['resumed'])} "
                      f"(+{(e['resumed'] - e['reset']) / 60:.0f} min, {e['by']}); {len(late)}/{len(stops)} late")
+    window = qw_module().WAKE_WINDOW
+    missed = [e for e in stops if e.get("fired") and e["by"] != "watcher" and not e["moved"]
+              and (e["resumed"] or time.time()) - e["fired"] > window]
+    if missed:
+        e = missed[-1]
+        flags.append(f"a watcher fired at {hm(e['fired'])} but the session did not wake within {window // 60} min "
+                     f"(its Claude Code process had probably ended); {len(missed)}/{len(stops)} missed")
     return line, flags
 
 
@@ -649,8 +805,59 @@ def registry_info(d: Path) -> dict | None:
     return None
 
 
+REVAMP_GITIGNORE = ["deploy/*/out/", "revamp/baseline/full/", "revamp/baseline/live-copy/"]
+REVAMP_ROWS = [  # revamp skill: a revamp is judged against the user's own requirements, scores are reference only
+    ("Scorecard: revamp/INTENT.md lists the user's requirements (R lines, in their words) and 3-5 quality points from "
+     "the profile, written before the build", "written", "revamp/INTENT.md ## Scorecard"),
+    ("Blind review: every reviewer finds every one of the user's requirements (R lines) met and would use the new "
+     "version as it is", "PASS", "revamp.py blind → revamp/review-<n>.md"),
+    ("Old version frozen: pages tag <slug>-pre-revamp-<yymmdd> and the live release archived", "done",
+     "revamp/freeze.json (revamp.py freeze)")]
+REVAMP_STOP_ZH = ("盲评通过（revamp/review-<n>.md 为 PASS）且严重问题为 0 就交付；否则评审总分（只作参考）比上一轮涨不到 10 分"
+                  "（满分 100），或用满 max_rounds 轮（默认 3 轮，最终评审也算在内）就停，交付最好的一版并列出未满足的评分卡条目")
+REVAMP_PARKED = ("- Go live (revamp, must-decide): after FINAL PASS publish the preview (revamp.py preview) and ask only "
+                 "「回复「上线」即替换旧版并删除预览站（预览站会先归档）」; never ask for a score")
+
+
+def revamp_profile(p: dict) -> dict:
+    """A revamp scores with the profile of what it revamps, report-only: the gate passes on critical 0 and the G rows
+    (the profile's own hard checks, then the revamp's), and the card says so."""
+    return {**p, "report_only": True, "pass_total": None, "max_rounds": int(p.get("max_rounds") or DEFAULT_MAX_ROUNDS),
+            "hard_checks": list(p.get("hard_checks") or []) + [c for c, _, _ in REVAMP_ROWS], "stop_rule": REVAMP_STOP_ZH}
+
+
+def revamp_charter(ch: str, go_quote: str | None) -> str:
+    """CHARTER for a revamp of an existing deliverable: its G rows after any the profile wrote, the Revamp line with the
+    go-live hold or the user's pre-authorization, and the matching don't-row. The lead no longer copies these in."""
+    rows = [int(n) for n in re.findall(r"(?m)^\| G(\d+) \|", ch)]
+    placeholder = "| G1 | | | | – |\n"
+    start = 1 if placeholder in ch else max(rows, default=0) + 1
+    new = "".join(f"| G{start + i} | {c} | {t} | {how} | – |\n" for i, (c, t, how) in enumerate(REVAMP_ROWS))
+    if placeholder in ch:
+        ch = ch.replace(placeholder, new, 1)
+    else:
+        last = list(re.finditer(r"(?m)^\| G\d+ \|.*\n", ch))[-1]
+        ch = ch[:last.end()] + new + ch[last.end():]
+    line = (f"Revamp: go-live pre-authorized by the user (\"{go_quote}\"); judged against revamp/INTENT.md's scorecard in "
+            "one blind review, scores are reference only" if go_quote else
+            "Revamp: go-live hold (the user's go-live words only); judged against revamp/INTENT.md's scorecard in "
+            "one blind review, scores are reference only")
+    ch = re.sub(r"(?m)^(Format: [^\n]*\n)", lambda m_: m_.group(1) + line + "\n", ch, count=1)
+    dont = (f"- Go-live pre-authorized (\"{go_quote}\"): run revamp.py golive once FINAL PASS holds and every revamp G row is ✅; "
+            "nothing goes to the live slug before that" if go_quote else
+            "- No publish to the live slug before the user's go-live words (上线 / go live): the preview goes to <slug>-next; "
+            "never ask the user for a score")
+    return ch.replace("## Rejected options and don'ts\n-\n", f"## Rejected options and don'ts\n{dont}\n", 1)
+
+
 # ---------- commands ----------
 def cmd_init(a) -> None:
+    revamp = getattr(a, "revamp", None)
+    if revamp == "go" and not (a.go_quote or "").strip():
+        raise SystemExit("--revamp go needs --go-quote with the user's go-live words from the request (重做并上线 / replace it); "
+                         "nothing written")
+    if a.go_quote and revamp != "go":
+        raise SystemExit("--go-quote belongs with --revamp go; nothing written")
     d = Path(a.dir).resolve()
     existing = [n for n in ("CHARTER.md", "STATE.md", "PROMPTS.md") if (d / n).exists()]
     if existing:
@@ -664,28 +871,40 @@ def cmd_init(a) -> None:
             t = t.replace(k, v)
         if name == "STATE.md":
             t = re.sub(r"(?m)^(?:ask_wait: 10|asking: *)\n", "", t)  # defaults materialize when used
+            if revamp == "hold":  # Parked for the user is the template's last section
+                t = t.rstrip("\n") + "\n" + REVAMP_PARKED + "\n"
             state_transaction(d, t)
         else:
             atomic_write(d / name, t)
-    profile = scoring_profile(a.format) if getattr(a, "format", None) else None
+    base = scoring_profile(a.format) if getattr(a, "format", None) else None
+    profile = revamp_profile(base) if base and revamp else base  # a revamp's scores are reference only
     rubric = (SKILL / "templates" / f"rubric-{a.type}.txt").read_text(encoding="utf-8").strip()
     ch = (d / "CHARTER.md").read_text(encoding="utf-8")
     if profile:  # the user's scoring profile for this kind of deliverable (references/review-principles.md)
         rubric = profile_rubric(profile)
         ch = re.sub(r"(?m)^Format: <[^\n]*$", f"Format: {profile['format']}", ch)
         ch = ch.replace("\n## User calibration", "\n" + profile_card(profile) + "\n## User calibration", 1)
+        own = base.get("hard_checks") if base.get("report_only") else None
+        if own:  # report-only PASS = critical 0 + these G rows ✅ (a revamp's own rows follow in revamp_charter)
+            ch = ch.replace("| G1 | | | | – |\n", "".join(f"| G{i} | {h} | met | lead checks; reviewers confirm (hard check) | – |\n"
+                                                    for i, h in enumerate(own, 1)), 1)
+    elif revamp:  # no profile: the generic rubric, still report-only
+        rubric += f"\nREPORT_ONLY: max_rounds={DEFAULT_MAX_ROUNDS}"
+    if revamp:
+        ch = revamp_charter(ch, a.go_quote.strip() if revamp == "go" else None)
     atomic_write(d / "CHARTER.md", ch.replace("{rubric}", rubric))
     for sub in ("research/raw", "research/notes", "research/benchmark", "audits", ".tmp"):
         (d / sub).mkdir(parents=True, exist_ok=True)
     gi = d / ".gitignore"
     lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     have = {l.strip() for l in lines}
-    lines += [x for x in GITIGNORE if x not in have]
+    lines += [x for x in GITIGNORE + (REVAMP_GITIGNORE if revamp else []) if x not in have]
     atomic_write(gi, "\n".join(lines) + "\n")
-    r = subprocess.run(["git", "-C", str(d), "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    r = subprocess.run(["git", "-C", str(d), "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     if r.returncode != 0:
         subprocess.run(["git", "-C", str(d), "init", "-q", "-b", "main"], check=False, stdin=subprocess.DEVNULL)
     print(f"created {d} (status intake; the hook stays idle until set-status running)")
+    print("Next: write research/EXPERT.md per the skill's expert.md (the user's words win over it), then ask; see intake.md.")
 
 
 WAIT_FOR_USER = re.compile(r"user[ _-]?check|user[ _-]?score|(?:wait(?:ing)?|await(?:ing)?) (?:for |on )?(?:the )?user'?s? "
@@ -727,6 +946,32 @@ def cmd_claim(a) -> None:
     print(f"phase={fm.get('phase')} next={fm.get('next')}")
 
 
+def session_context() -> int:
+    """This Claude session's latest context size in tokens, from its transcript; 0 when unknown (Codex, tests, no file)."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return 0
+    found = sorted((HOME / "projects").glob(f"*/{sid}.jsonl"), key=lambda p: p.stat().st_mtime)
+    return _hook_module().context_tokens(found[-1]) if found else 0
+
+
+def require_handoff(d: Path, fm: dict) -> None:
+    """Refuse to go idle with a stale Handoff block once the context is past ANCHOR_MIN_K: Claude Code compacts a session
+    left idle ~1 h at 200k+ tokens, and the summary is not ours to steer completely (references/rotation.md)."""
+    hook = _hook_module()
+    why = hook.handoff_stale(d, fm)
+    if not why:
+        return
+    used = session_context()
+    if used < hook.ANCHOR_MIN_K * 1000:
+        return
+    raise SystemExit(f"not waiting yet: context is {used // 1000}k tokens and {why}. Claude Code may compact this session "
+                     f"while it waits. Write the Handoff block first, then run the wait again:\n"
+                     f"  marathon.py handoff {d} --save-only --note \"pending: <user or coordinator instructions not yet done, "
+                     f"verbatim, or none>\" --note \"believe: <judgments not written anywhere else, or none>\"\n"
+                     f"Running workers and next are added for you.")
+
+
 def cmd_wait(a) -> None:
     if getattr(a, "gate", False):
         return cmd_gate_wait(a)
@@ -734,6 +979,8 @@ def cmd_wait(a) -> None:
         return wait_for_workers(a)
     d = Path(a.dir).resolve()
     fm, body = read_state(d)
+    if not a.clear:
+        require_handoff(d, fm)
     if a.clear:
         fm["waiting_on"], fm["waiting_since"] = "", ""
     else:
@@ -749,11 +996,22 @@ def wait_for_workers(a) -> None:
     background; its exit wakes the lead. It waits on worker status, never on a report file, so a worker that ends without a
     report cannot hang the wait, and at the deadline it only reports: the lead decides whether a long task keeps going."""
     d = Path(a.dir).resolve()
+    require_handoff(d, read_state(d)[0])
     ids = [x for x in re.split(r"[,\s]+", a.for_ids) if x]
     limit = float(a.max)
+    mine = "workers " + ",".join(ids)
+    # Keep the 1-hour prompt cache warm: a lead woken after more than an hour rewrites its whole context at 20 times the
+    # read price (measured: 12-14% of two leads' cost, 2026-12-09). A longer --max (models like 60 and 120) stops at
+    # KEEP_WARM_MIN instead, unless the context is small or this wait has already been kept warm for KEEP_WARM_HOURS.
+    fm0 = read_state(d)[0]
+    prev = (fm0.get("keep_warm") or "").split("|")
+    warm_since = prev[1] if len(prev) == 2 and prev[0] == mine else ""
+    warm_hours = (now() - dt.datetime.fromisoformat(warm_since)).total_seconds() / 3600 if warm_since else 0.0
+    warm = limit > KEEP_WARM_MIN and warm_hours < KEEP_WARM_HOURS and session_context() >= KEEP_WARM_MIN_CONTEXT
+    if warm:
+        limit = KEEP_WARM_MIN
     deadline = time.time() + limit * 60
     poll = float(os.environ.get("MARATHON_WAIT_POLL") or 30)
-    mine = "workers " + ",".join(ids)
 
     def set_waiting(on: bool) -> None:
         with file_lock(d / ".tmp" / "state-command.lock", timeout=30, label="state command"):
@@ -772,11 +1030,18 @@ def wait_for_workers(a) -> None:
             rows = {r["id"]: r for r in read_workers(d)}
             # A worker not registered yet (still starting, or held by the load gate) counts as still running.
             still = [i for i in ids if i not in rows or (rows[i].get("status") not in TERMINAL_WORKER_STATUSES and not rows[i].get("ended"))]
-            if not still or time.time() >= deadline:
+            # A worker that asks the lead ends the wait at once: the others keep running while the lead answers.
+            if not still or time.time() >= deadline or any(rows.get(i, {}).get("status") == "asking" for i in ids):
                 break
             time.sleep(min(poll, max(0.0, deadline - time.time())))
     finally:
         set_waiting(False)
+        with file_lock(d / ".tmp" / "state-command.lock", timeout=30, label="state command"):
+            fm, body = read_state(d)
+            keep = f"{mine}|{warm_since or iso()}" if still and warm else ""
+            if fm.get("keep_warm", "") != keep:
+                fm["keep_warm"] = keep
+                write_state(d, fm, body)
     for i in ids:
         if i not in rows:
             print(f"{i}: never registered: check its launch")
@@ -784,8 +1049,13 @@ def wait_for_workers(a) -> None:
         r, rep = rows[i], rows[i].get("report") or ""
         path = (Path(rep) if os.path.isabs(rep) else d / rep) if rep else None
         empty = i not in still and path is not None and (not path.exists() or path.stat().st_size == 0)
-        print(f"{i}: {r.get('status') or 'running'}" + (" · report missing or empty: count it as failed and resend it once with the same brief" if empty else ""))
-    if still:
+        print(f"{i}: {r.get('status') or 'running'}" + (" · report missing or empty: count it as failed and resend it once with the same brief" if empty else "")
+              + (f" · questions for the lead in {rep or 'its report'}: answer with `codex_worker.py steer <dir> --id {i} \"<answer>\"`"
+                 if r.get("status") == "asking" and not empty else ""))
+    if still and warm:
+        print(f"keep-warm stop after {limit:g} min, still running: {', '.join(still)}. Run the same wait again in the "
+              "background now and write nothing else this turn.")
+    elif still:
         print(f"still running after {limit:g} min: {', '.join(still)}. Look at each one's latest output, then either wait again "
               "(a long task that is still producing output is fine) or restart it, and write why in STATE.")
 
@@ -831,6 +1101,8 @@ def check_run_key(k: str, v: str) -> None:
         return
     if k == "workers" and (not v.strip() or "," in v):
         raise SystemExit("workers takes one primary model")
+    if k == "workers" and v.strip().lower() == AUTO_WORKERS:
+        return
     if k in ("workers", "worker_fallback"):
         for n in v.split(","):
             if n.strip():
@@ -859,6 +1131,7 @@ def cmd_set(a) -> None:
         k, v = (x.strip() for x in kv.split("=", 1))
         if k == "codex_backends":
             v = spoken_backends(v)
+        v = AUTO_WORKERS if k == "workers" and v.strip().lower() in (AUTO_WORKERS, "自动") else v
         pairs.append((k, SPOKEN_PROFILES.get(v.lower(), v) if k == "profile" else v))
     for k, v in pairs:
         check_run_key(k, v)
@@ -889,7 +1162,7 @@ def usage_row(d: Path | None = None) -> dict | None:
     if d is None:
         return None
     rows = usage_ledger(d)
-    return {r["part"]: r for r in rows} if any(r["runs"] for r in rows if r["part"] != "Codex runs") else None
+    return {r["part"]: r for r in rows} if any(r["runs"] for r in rows if r["part"] not in SUBSCRIPTION_PARTS) else None
 
 
 def cmd_status(a) -> None:
@@ -927,13 +1200,20 @@ def cmd_status(a) -> None:
     if rows and rows[-1].get("artifact"):
         since = _run(["git", "-C", str(d), "rev-list", "--count", f"{rows[-1]['artifact'].removesuffix('-dirty')}..HEAD"])
         if since and since.returncode == 0 and since.stdout.strip().isdigit():
-            print(f"> Since gate R{rows[-1].get('round', '?')}: {since.stdout.strip()} commits (review again once its critical and major problems are fixed)")
+            print(f"> Since gate R{rows[-1].get('round', '?')}: {since.stdout.strip()} commits (confirm fixes with a fix check; the next gate is the final one)")
+    max_rounds = charter_max_rounds(d)
+    if max_rounds is not None:
+        done, _, rules = score_data(d, rows)
+        line, verdict = stop_rule(stop_series(done, rules) or [0.0], int(done[-1]["round"]) if done else 0, max_rounds, stop_label(rules))
+        print(f"> Scores are report only (总分只报告; no pass mark): {line} · {verdict if done else 'no gate yet'}")
+        if rows and rows[-1]["result"] == RO_DONE:
+            print("> " + delivery_summary(rules, int(rows[-1]["major"] or 0)))
     numeric = [r for r in rows if r.get("round", "").isdigit() and r.get("hours")]
     if len(numeric) >= 2 and fm.get("status") == "running":
         a0, a1 = numeric[-2], numeric[-1]
         dh, gain = hours(a1["hours"]) - hours(a0["hours"]), float(a1["total"]) - float(a0["total"])
         target = charter_pass_total(d)
-        if dh > 0 and gain > 0 and target and float(a1["total"]) < target:
+        if dh > 0 and gain > 0 and target is not None and float(a1["total"]) < target:
             print(f"> At the last round's pace: ~{(target - float(a1['total'])) / gain * dh:.1f} h to reach {target:g}; "
                   f"{max(0.0, budget - w):.1f} h of budget left")
     stuck = stale_workers(d)
@@ -944,6 +1224,9 @@ def cmd_status(a) -> None:
         running = running_workers(d)
         print("> Gates: " + (" → ".join(scores) or "none"))
         print(f"> Running workers ({len(running)}): " + (", ".join(running) or "none"))
+        asking = asking_line(asking_workers(d))
+        if asking:
+            print("> " + asking)
         print("> Waiting on: " + (fm.get("waiting_on") or "none"))
         load = pc_load()
         if load:
@@ -999,11 +1282,63 @@ def user_problems(d: Path) -> tuple[int, int, int]:
 
 
 def charter_pass_total(d: Path) -> float | None:
+    """The pass mark, or None when there is no CHARTER or its scores are report-only."""
     try:
-        m_ = re.search(r"^PASS_TOTAL:\s*([\d.]+)", (d / "CHARTER.md").read_text(encoding="utf-8-sig"), re.M)
+        text = (d / "CHARTER.md").read_text(encoding="utf-8-sig")
     except OSError:
         return None
+    if report_only_rounds(text) is not None:
+        return None
+    m_ = re.search(r"^PASS_TOTAL:\s*([\d.]+)", text, re.M)
     return float(m_.group(1)) if m_ else DEFAULT_PASS_TOTAL
+
+
+def charter_max_rounds(d: Path) -> int | None:
+    """max_rounds of a report-only CHARTER, else None."""
+    try:
+        return report_only_rounds((d / "CHARTER.md").read_text(encoding="utf-8-sig"))
+    except OSError:
+        return None
+
+
+def stop_value(row: dict, weights: dict | None = None) -> float:
+    """One round's stop-rule score on the 0-10 scale: the reviewers' mean publishable (stop_mean), else the merged
+    publishable, else total / 10 when the rubric has no publishable key."""
+    if row.get("stop_mean"):
+        return float(row["stop_mean"])
+    dims = json.loads(row.get("dims") or "{}")
+    if (weights is None or STOP_KEY in weights) and dims.get(STOP_KEY) is not None:
+        return float(dims[STOP_KEY])
+    return float(row["total"]) / 10
+
+
+def stop_series(num: list[dict], rules: dict | None) -> list[float]:
+    return [stop_value(r, (rules or {}).get("weights")) for r in num]
+
+
+def delivery_summary(rules: dict | None, major: int) -> str:
+    """The lines a report-only delivery leads with: open majors and the user's score (both reference only, never a hold)."""
+    u = ((rules or {}).get("user") or [None])[-1]
+    user = "none recorded" if not u else "USER_GO" if u["score"] is None else f"{u['score']:g}/100 on {u['sha'][:7]}"
+    return (f"{RO_DONE}: open major problems {major} (list each one first in the delivery summary) · "
+            f"user score {user} (reference only)")
+
+
+def stop_label(rules: dict | None) -> str:
+    return STOP_KEY if STOP_KEY in ((rules or {}).get("weights") or {STOP_KEY: 1}) else "total/10"
+
+
+def stop_rule(scores: list[float], rounds_used: int, max_rounds: int, key: str = STOP_KEY) -> tuple[str, str]:
+    """Report-only stop rule (STOP_RULE): (line, verdict). Stop after max_rounds rounds (the final gate included) or when
+    the reviewers' mean publishable (0-10) gained less than STOP_GAIN over the previous scored round."""
+    gain = scores[-1] - scores[-2] if len(scores) >= 2 else None
+    line = f"{rounds_used}/{max_rounds} rounds used" + (f" · last {key} gain {gain:+.2f} (stop under +{STOP_GAIN:g})" if gain is not None else "")
+    if rounds_used >= max_rounds:
+        return line, f"stop: {rounds_used} of {max_rounds} rounds used; deliver the best draft with the open problems"
+    if gain is not None and gain < STOP_GAIN:
+        return line, (f"stop: {key} {gain:+.2f} is under +{STOP_GAIN:g} over the previous round (with a blind panel, also "
+                      "check its rank is unchanged); deliver the best draft with the open problems")
+    return line, f"keep going: {max_rounds - rounds_used} round(s) left"
 
 
 def pc_load() -> str:
@@ -1063,6 +1398,8 @@ def bookkeeping(d: Path):
 
 
 WAIT_MAX_MIN, BUNDLE = 90, r"assets/[\w.-]+?-[\w-]{6,}\.js"
+KEEP_WARM_MIN = float(os.environ.get("MARATHON_KEEP_WARM_MIN") or 55)   # inside the 1-hour prompt cache
+KEEP_WARM_HOURS, KEEP_WARM_MIN_CONTEXT = 12, 80_000   # past these a cold rewrite is cheaper than more stops
 
 
 def parse_time(s: str) -> dt.datetime | None:
@@ -1144,7 +1481,7 @@ def pace(totals: list[float], pass_total: float | None) -> tuple[str, str] | Non
         verdict = f"keep going: {per:+.1f}/round is at or above the plateau line ({PLATEAU_GAIN / PLATEAU_ROUNDS:.1f}/round)"
     else:
         verdict = (f"plateau: {per:+.1f}/round is under {PLATEAU_GAIN / PLATEAU_ROUNDS:.1f}/round; "
-                   "change the plan or the goal, or stop")
+                   "send the user options with a recommendation and keep working (gate.md, PLATEAU)")
     return line, verdict
 
 
@@ -1205,12 +1542,18 @@ def visual_block(d: Path, fm: dict, rows: list[dict]) -> list[str]:
         out.append(f"Budget    {bar(w / budget)}  {w:.1f}/{budget:g} h")
     num, totals, rules = score_data(d, rows, strict=True)
     if num:
-        goal = f" · pass {rules['pass_total']:g}" if rules else ""
-        out.append(f"Score     {spark(totals[-8:], rules["pass_total"] if rules else None)}  {totals[max(0, len(totals) - 8)]:.1f} → {totals[-1]:.1f}{goal}")
+        ro = bool(rules and rules.get("report_only"))
+        pass_total = rules["pass_total"] if rules else None
+        goal = " · 总分只报告" if ro else f" · pass {pass_total:g}" if pass_total is not None else ""
+        out.append(f"Score     {spark(totals[-8:], pass_total)}  {totals[max(0, len(totals) - 8)]:.1f} → {totals[-1]:.1f}{goal}")
         out.append("Last 3    " + " · ".join(f"R{r['round']} {float(r['total']):.1f}" for r in num[-3:]))
-        p = pace(totals, rules["pass_total"] if rules else None)
-        if p:
-            out.append("Pace      " + p[0])
+        if ro:  # no pass mark, so no "rounds to pass": rounds used against the cap and the stop rule instead
+            line, verdict = stop_rule(stop_series(num, rules), int(num[-1]["round"]), rules["max_rounds"], stop_label(rules))
+            out.append(f"Rounds    {line} · {verdict.split(':')[0]}")
+        else:
+            p = pace(totals, pass_total)
+            if p:
+                out.append("Pace      " + p[0])
         rt = rate(num, fm)
         if rt:
             out.append("Rate      " + rt)
@@ -1221,7 +1564,8 @@ def visual_block(d: Path, fm: dict, rows: list[dict]) -> list[str]:
         if dims:
             floors = rules["floors"] if rules else {}
             low = sorted(dims.items(), key=lambda kv: kv[1])[:2]
-            out.append("Weakest   " + " · ".join(f"{k} {v:.1f}" + (f" (floor {floors[k]:g})" if k in floors and v < floors[k] else "")
+            word = "参考 floor" if ro else "floor"
+            out.append("Weakest   " + " · ".join(f"{k} {v:.1f}" + (f" ({word} {floors[k]:g})" if k in floors and v < floors[k] else "")
                                                for k, v in low))
         out += review_table(d, num[-1])[0]
     if fm.get("targets_met"):
@@ -1250,7 +1594,7 @@ def round_reviews(d: Path, row: dict) -> tuple[list[dict], list[dict], dict]:
     for p in sorted((d / "audits" / f"round-{row['round']}").glob("*.md")):
         text = p.read_text(encoding="utf-8-sig", errors="replace")
         who = re.findall(r"^\s*REVIEWER:\s*(\S+)", text, re.M)   # the structured upper-case line, not prose like "Reviewer: fresh …"
-        if not who or p.name.upper().startswith("ADJUDICATION"):
+        if not who or who[-1].startswith("<") or p.name.upper().startswith("ADJUDICATION"):  # "<…>" is a prompt template
             continue
         conf = re.findall(r"^\s*CONFIRM:\s*(\S+)", text, re.M)
         if conf:
@@ -1334,6 +1678,8 @@ def review_table(d: Path, row: dict) -> tuple[list[str], list[str]]:
 
 
 CODEX_ROUTES = {"api": "API", "subscription": "Codex subscription"}
+AGY_ROUTES = {"agy-local": "Google subscription (agy)"}
+SUBSCRIPTION_PARTS = ("Codex runs", "Gemini runs")
 
 
 def models_lines(d: Path, fm: dict, rows: list[dict], usage: dict | None) -> list[str]:
@@ -1351,7 +1697,7 @@ def models_lines(d: Path, fm: dict, rows: list[dict], usage: dict | None) -> lis
     ws = read_workers(d)
     jobs = [r for r in ws if r.get("class") != "gate" and not (r.get("note") or "").startswith("bake-off ")]
     try:
-        primary = model_key({"model": worker_chain(fm)[0]}).split("/")[0]
+        primary = "" if auto_workers(fm) else model_key({"model": worker_chain(fm)[0]}).split("/")[0]
     except SystemExit:
         primary = ""
     groups: dict = {}
@@ -1371,19 +1717,25 @@ def models_lines(d: Path, fm: dict, rows: list[dict], usage: dict | None) -> lis
     if running or blank:
         out.append("  " + " · ".join(x for x in (f"{running} running" if running else "", f"{blank} ended, no model recorded" if blank else "") if x))
     routes: dict = {}
+    gemini_routes: dict = {}
     for r in ws:   # workers and gate runs: which Codex account or API route each used
         if model_family(r) == "codex":
             route = CODEX_ROUTES.get(r.get("backend") or "", r.get("backend") or "not recorded")
             routes[route] = routes.get(route, 0) + 1
+        elif model_family(r) == "gemini":
+            route = AGY_ROUTES.get(r.get("backend") or "", r.get("backend") or "not recorded")
+            gemini_routes[route] = gemini_routes.get(route, 0) + 1
     if routes:
         out.append("Codex    " + " · ".join(f"{k} ×{v}" for k, v in sorted(routes.items(), key=lambda kv: -kv[1])))
+    if gemini_routes:
+        out.append("Gemini   " + " · ".join(f"{k} ×{v}" for k, v in sorted(gemini_routes.items(), key=lambda kv: -kv[1])))
     subs = (usage or {}).get("Claude sub-agents", {})
     if subs.get("runs"):
         out.append(f"Agents   {by_model(subs['models'])}")   # Claude sub-agents
     runs: list = []   # consecutive rounds with the same reviewers
     for r in rows:
         labels = [x for x in (r.get("reviewers") or "").split("+") if x and x != "lead-ruling" and not x.startswith(("missing:", "astra-pending"))]
-        who = " + ".join(re.sub(r"GPT-\d+(?:\.\d+)?-(\w+)", r"\1", model_name(x)) for x in labels) or "?"   # Astra, not GPT-6.2-Astra: fits 40 columns
+        who = " + ".join(re.sub(r"GPT-\d+(?:\.\d+)?-(\w+)", r"\1", model_name(x)) for x in labels) or "?"   # Astra, not GPT-<version>-Astra: fits 40 columns
         if runs and runs[-1][0] == who:
             runs[-1][1].append(r["round"])
         else:
@@ -1401,6 +1753,36 @@ def models_lines(d: Path, fm: dict, rows: list[dict], usage: dict | None) -> lis
 def print_lines(lines, prefix: str = "  ") -> None:
     for line in lines:
         print(prefix + line)
+
+
+@functools.lru_cache(maxsize=1)
+def deliverables_module():
+    """deliverables.py (next to this script), the reader of a project's live links and output files."""
+    path = Path(__file__).resolve().parent / "deliverables.py"
+    if not path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("progress_deliverables", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_deliver(a) -> None:
+    """Record a deliverable (live link or output file/folder/glob) in STATE ## Deliverables, or remove one."""
+    dm = deliverables_module()
+    if not dm:
+        raise SystemExit("deliverables.py not found next to marathon.py")
+    d = Path(a.dir).resolve()
+    fm, body = read_state(d)
+    if not a.remove and not a.target:
+        raise SystemExit('deliver needs <name> <url or path> (or <name> --remove)')
+    body = dm.upsert(body, a.name, None if a.remove else a.target)
+    write_state(d, fm, body)
+    print(f"STATE Deliverables: " + (f"removed {a.name}" if a.remove else f"{a.name} · {a.target}"))
+    if not a.remove:
+        it = dm.resolve(d, a.name, a.target, live=False)
+        if not it.get("ok"):
+            print(f"⚠ {a.name}: {it['status']} (recorded anyway; the report flags it until it exists)")
 
 
 def cmd_report(a) -> None:
@@ -1469,7 +1851,8 @@ def cmd_report(a) -> None:
     if u:
         print(f"API-equivalent: lead {usage_dollars(u['lead'])} · Claude sub-agents {usage_dollars(u['Claude sub-agents'])} "
               f"(output lower bound) · Codex {u['Codex runs']['total']:,} tokens (subscription)")
-    print(f"worker models {' > '.join(worker_chain(fm))}")
+    chain = worker_chain(fm)
+    print("worker models " + (f"auto ({' or '.join(chain[:2])}, by quota) > " + " > ".join(chain[2:]) if auto_workers(fm) else " > ".join(chain)))
     for key in ("metrics", "resources"):
         print(f"{key}: {fm.get(key) or '(not set)'}")
     if running and not (fm.get("metrics") and fm.get("resources")):
@@ -1482,7 +1865,15 @@ def cmd_report(a) -> None:
         trend = " → ".join(f"R{r['round']} {float(r['total']):.1f}" for r in num[-6:])
         print(f"gates: {trend} · last {last['result']} (critical {last['critical']}, major {last['major']}, {last['artifact']})"
               f" · {len(new)} new since")
-        p = pace(totals, rules["pass_total"] if rules else None)
+        ro = bool(rules and rules.get("report_only"))
+        if ro and num:
+            line, verdict = stop_rule(stop_series(num, rules), int(num[-1]["round"]), rules["max_rounds"], stop_label(rules))
+            if last["result"] == RO_DONE:
+                print(delivery_summary(rules, int(last["major"] or 0)))
+            print(f"scores: report only (总分只报告, no pass mark) · stop rule: {line} · {verdict}")
+            if verdict.startswith("stop") and running:
+                flags.append(f"report-only stop rule reached ({line}): deliver the best draft with the open problems and 2–3 options")
+        p = None if ro else pace(totals, rules["pass_total"] if rules else None)
         if p:
             print(f"pace (last 3 rounds): {p[0]} · {p[1]}")
         rt = rate(num, fm)
@@ -1495,7 +1886,7 @@ def cmd_report(a) -> None:
                   + (f" · +{dh:.1f} work h" if dh is not None else ""))
         for l in forecast_lines(d, num):
             print(l)
-        if len(totals) > PLATEAU_ROUNDS and totals[-1] - totals[-1 - PLATEAU_ROUNDS] < PLATEAU_GAIN:
+        if not ro and len(totals) > PLATEAU_ROUNDS and totals[-1] - totals[-1 - PLATEAU_ROUNDS] < PLATEAU_GAIN:
             flags.append(f"score plateau: +{totals[-1] - totals[-1 - PLATEAU_ROUNDS]:.1f} over the last {PLATEAU_ROUNDS} rounds")
     else:
         print("gates: none scored yet")
@@ -1505,10 +1896,20 @@ def cmd_report(a) -> None:
         if n not in scored:
             print(f"gate R{n}: {'report written, not scored' if (rd / 'gate.md').exists() else 'prompt ready, no report yet'}")
 
+    known = {}
     if fm.get("link") and not a.no_live:
         line, fl = live_check(fm["link"], d)
         print("live " + line)
         flags += fl
+        code = re.search(r"HTTP (\d+)", line)
+        n = int(code.group(1)) if code else 0
+        known[fm["link"]] = (f"HTTP {n}" + (" (password page)" if n in (401, 403) else "") if n else "not reachable", 0 < n < 400 or n in (401, 403))
+    dm = deliverables_module()
+    if dm:
+        out, fl = dm.lines(d, live=not a.no_live, known=known)
+        print("DELIVERABLES (list every one under 成品 / Deliverables, as printed, links included):")
+        print_lines(out)
+        flags += [f for f in fl if not (fm.get("link") and fm["link"] in f)]
 
     inside = _run(["git", "-C", str(d), "rev-parse", "--is-inside-work-tree"])
     if inside and inside.returncode == 0:
@@ -1665,7 +2066,11 @@ def suggestions(items: dict) -> list[str]:
 def project_summary(d: Path) -> dict:
     fm, _ = read_state(d)
     num, totals, rules = score_data(d, read_scores(d))
-    p = pace(totals, rules["pass_total"] if rules else None) if totals else None
+    ro = bool(rules and rules.get("report_only"))
+    if ro and num:
+        p = stop_rule(stop_series(num, rules), int(num[-1]["round"]), rules["max_rounds"], stop_label(rules))
+    else:
+        p = pace(totals, rules["pass_total"] if rules else None) if totals else None
     session = ""
     for path, project in registered_projects():
         if project.resolve() == d.resolve():
@@ -1673,7 +2078,7 @@ def project_summary(d: Path) -> dict:
     prog = hours(fm.get("progress"))
     return {"name": d.name, "dir": str(d), "goal": charter_goal(d), "status": fm.get("status", ""), "phase": fm.get("phase", ""),
             "progress": prog, "hours": round(work_hours(fm), 1), "budget": hours(fm.get("budget_hours")),
-            "targets": fm.get("targets_met", ""), "pass": rules["pass_total"] if rules else None,
+            "targets": fm.get("targets_met", ""), "pass": rules["pass_total"] if rules else None, "report_only": ro,
             "scores": [[int(r["round"]), float(r["total"])] for r in num[-8:]], "pace": p[0] if p else "", "verdict": p[1] if p else "",
             "rate": rate(num, fm) or "", "link": fm.get("link", ""), "waiting_on": fm.get("waiting_on", ""), "next": fm.get("next", ""),
             "reported_at": fm.get("reported_at", ""), "last_report": last_report(d), "cli_session": session,
@@ -1736,7 +2141,7 @@ def widget_html(projs: list[dict], sessions: dict) -> str:
 <div class="g">{e(x["goal"][:60] + ("…" if len(x["goal"]) > 60 else ""))}</div>
 <div class="r"><span>进度</span><div class="b"><i style="width:{min(100, x["progress"]):g}%"></i></div><span>{x["progress"]:g}%</span></div>
 <div class="r"><span>预算</span><div class="b"><i class="u" style="width:{min(100, x["hours"] / x["budget"] * 100) if x["budget"] else 0:.0f}%"></i></div><span>{x["hours"]:g}/{x["budget"]:g} h</span></div>
-<div class="s">{spark_svg(x["scores"], x["pass"])}<div>{l3}<br>{e(pace) or "—"}<br>{f"及格 {x['pass']:g} · " if x["pass"] else ""}剩 {left:.1f} h</div></div>
+<div class="s">{spark_svg(x["scores"], x["pass"])}<div>{l3}<br>{e(pace) or "—"}<br>{f"及格 {x['pass']:g} · " if x["pass"] else "总分只报告 · " if x.get("report_only") else ""}剩 {left:.1f} h</div></div>
 <dl>{"".join(rows)}</dl>
 <div class="a{" w" if stale or not x["reported_at"] else ""}">报告：{age}{"，已过时" if stale else ""} · {STATUS_ZH.get(x["status"], x["status"])}</div>
 <div class="k">{"".join(btns)}</div></div>''')
@@ -1796,7 +2201,7 @@ def cmd_overview(a) -> None:
     for x in projs:
         sc = " · ".join(f"R{r} {t:.1f}" for r, t in x["scores"][-3:]) or "no gate yet"
         print(f"\n{x['name']} · {x['status']} · {x['progress']:g}% · {x['hours']}/{x['budget']:g} h · targets {x['targets'] or '?'}"
-              + (f" · pass {x['pass']:g}" if x["pass"] else ""))
+              + (f" · pass {x['pass']:g}" if x["pass"] else " · scores report only" if x.get("report_only") else ""))
         print(f"  dir {x['dir']}" + (f" · session {x['cli_session'][:8]}" if x["cli_session"] else ""))
         print(f"  last 3: {sc}" + (f" · pace {x['pace']}" if x["pace"] else "") + (f" · rate {x['rate']}" if x["rate"] else ""))
         lr = x["last_report"]
@@ -1833,6 +2238,9 @@ def charter_rules(d: Path) -> dict:
     fmt = re.search(r"^Format:\s*([a-z]+)", text, re.M)  # the template's "<talk | …>" placeholder is not a format
     if fmt:
         rules["format"] = fmt.group(1)
+    max_rounds = report_only_rounds(text)
+    if max_rounds is not None:  # scores are reference only: no pass mark; floors are kept for display ("参考")
+        rules |= {"pass_total": None, "report_only": True, "max_rounds": max_rounds}
     # The user's own ratings (references/review-principles.md): "USER_SCORE: 62.5 sha=…" (a range 60-65 counts as
     # its midpoint) or "USER_GO: sha=…" (explicit approval). The last valid line is the current one.
     users, bad = [], []
@@ -1857,11 +2265,14 @@ def report_keys(path: Path) -> set:
 
 
 def parse_report(path: Path, keys: set, allowed_na: set) -> dict:
-    r = {"dims": {}, "critical": None, "major": None, "artifact": None, "reviewer": None, "use": None, "problems": []}
+    r = {"dims": {}, "critical": None, "major": None, "artifact": None, "reviewer": None, "use": None, "problems": [], "better": []}
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         s = line.strip().strip("`*> ")
         u = s.upper()
-        if u.startswith("SCORES:"):
+        idea = re.match(r"^[-*•\d.)\s`]*BETTER:\s*(.+)", line.strip(), re.I)
+        if idea:
+            r["better"].append(idea.group(1).strip().strip("`*"))
+        elif u.startswith("SCORES:"):
             for k, v in re.findall(r"([a-z0-9_]+)\s*=\s*(n/a|[\d.]+)", s.split(":", 1)[1], re.I):
                 r["dims"][k] = None if v.lower() == "n/a" else float(v)
         elif u.startswith("VERDICT"):
@@ -1992,13 +2403,17 @@ def resolve_artifact(d: Path, ref: str) -> str | None:
     return r.stdout.strip() if r and r.returncode == 0 else None
 
 
-def gate_reviewers(fm: dict, reviewers: list[str], final: bool, pending: bool, reason: str) -> tuple[str, list[str]]:
+def gate_reviewers(fm: dict, reviewers: list[str], final: bool, pending: bool, reason: str, rnd: str = "") -> tuple[str, list[str]]:
     gate = run_value(fm, "gate") or DEFAULT_GATE
     claude = gate_claude(gate)
     gate = f"{claude}+astra" if final else gate
     families = {f: {r for r in reviewers if r.lower().startswith(model)}
                 for f, model in (("claude", claude), ("gpt", "astra"))}
     required = {"claude": 1} | ({"gpt": 1} if gate.endswith("+astra") else {})
+    # With Astra in the gate, Claude joins round 1, every third regular round and the final; Astra scores the others alone.
+    claude_labels = any(r.lower().startswith(("fable", "opus", "sonnet")) for r in reviewers)
+    if not final and gate.endswith("+astra") and rnd.isdigit() and int(rnd) != 1 and int(rnd) % 3 and not claude_labels:
+        required = {"gpt": 1}
     missing = [f for f, n in required.items() if len(families[f]) < n]
     problems = ["reviewer labels must not contain +"] if any("+" in r for r in reviewers) else []
     # The fable gate means Fable 5.2 or later: an older Fable label (fable-5, fable-5.1) does not fill the slot.
@@ -2041,12 +2456,21 @@ def cmd_evidence(a) -> None:
     d = Path(a.dir).resolve()
     if a.round < 1:
         raise SystemExit("INVALID: --round must be positive")
+    rows = read_scores(d)
+    scored = {r["round"] for r in rows}
+    gates = {(r["round"], (r.get("artifact") or "").removesuffix("-dirty")) for r in rows}
+    fm_gate = read_state(d)[0]
+    limit = int(fm_gate.get("max_gates") or MAX_GATES) if str(fm_gate.get("max_gates") or MAX_GATES).isdigit() else MAX_GATES
+    if str(a.round) not in scored and len(gates) >= limit:
+        raise SystemExit(f"GATE LIMIT: this project has {len(gates)} scored gates and max_gates is {limit}. Confirm fixes with a fix "
+                         "check instead (gate.md). Another gate needs the user's word: ask (marathon.py ask, must-decide), then "
+                         f"`marathon.py set <dir> max_gates={len(gates) + 1}`.")
     head = resolve_artifact(d, "HEAD")
     if not head or current_artifact(d).endswith("-dirty"):
         raise SystemExit("INVALID: evidence needs a committed, clean candidate")
     prev = previous_round(read_scores(d), a.round)
     if prev:
-        base = resolve_artifact(d, prev["artifact"])
+        base = resolve_artifact(d, prev["artifact"].removesuffix("-dirty"))
         if not base:
             raise SystemExit("INVALID: previous scored artifact cannot be resolved; restore it before gathering evidence")
         origin = f"round {prev['round']} ({base})"
@@ -2074,13 +2498,26 @@ def cmd_evidence(a) -> None:
              "## Screenshots/contact sheets\n\nTODO: paths, viewports/states and capture commands; include desktop/mobile when applicable.\n\n"
              "## Live URL checks\n\nTODO: URLs, timestamps, responses and deployed artifact identity; mark unavailable/not applicable explicitly.\n\n"
              "## Known open defects carried from the last round\n\n" + prior +
-             "TODO: every open critical/major ID, rubric key, evidence, status and prior report/ruling links; verify before writing none.\n\n"
-             "## Review inputs\n\nTODO: shared snapshot path, CHARTER/PROMPTS/benchmark copies, highest-weight rubric keys, "
-             "Astra current findings when available (otherwise previous round), and frozen external inputs.\n")
+             "TODO: every open critical/major ID, rubric key, evidence, status, and links to frozen pack copies of the prior reports and rulings; verify before writing none.\n\n"
+             "## Review inputs\n\nTODO: shared snapshot path, CHARTER/PROMPTS/benchmark copies and frozen external inputs.\n")
     pack.mkdir(parents=True)
     atomic_write(pack / "CHANGED.md", changed)
     atomic_write(pack / "EVIDENCE.md", index)
     print(pack)
+    claude = gate_claude(run_value(fm_gate, "gate"))
+    effort, rd = ("high" if claude == "fable" else "xhigh"), f"audits/round-{a.round}"
+    print(f"""Next, for this gate (round {a.round}, {head}):
+  1. One ops worker fills EVIDENCE.md: hard checks and test counts, desktop and phone screenshots or contact sheets, live-URL
+     checks, every open critical/major from the last scored round, frozen copies of inputs that are not in Git. It does not
+     edit or commit the candidate.
+  2. Write {rd}/prompt.md from references/gate-prompt.md (the same pack path and SHA for every reviewer).
+  3. Register the Claude reviewer, then start Astra:
+       marathon.py worker "{d}" G{a.round}-{claude} agent=claude model={claude} effort={effort} class=gate status=running note=sha={head}
+       codex_worker.py run "{d}" --id G{a.round}-astra --brief "{d / rd / 'prompt.md'}" --class gate --sha {head} --model astra --minutes 45 --out {rd}/astra.md
+     Astra prints its snapshot folder (.tmp/gate/<sha7>/); give the Claude reviewer the same folder.
+  4. marathon.py score "{d}" --round {a.round} --from {rd}/{claude}.md --from {rd}/astra.md   (add --final at the final gate)
+  A Claude-only regular gate (gate=fable or opus, not the final): prepare a detached worktree at that SHA yourself, skip the
+  Astra launch and omit --from {rd}/astra.md.""")
 
 
 def cmd_gate_wait(a) -> None:
@@ -2134,9 +2571,11 @@ def cmd_score(a) -> None:
     # The user's scores stay out of the snapshot: a new USER_SCORE must not block --reuse-round (score re-applies it).
     rubric = json.dumps({k: v for k, v in rules.items() if not k.startswith("user")} | {"na": sorted(rules["na"])}, sort_keys=True)
     weights, floors = rules["weights"], rules["floors"]
+    ro = bool(rules.get("report_only"))  # scores are reference only: the gate passes on critical = 0 and every G row
     fm, body = read_state(d)
     merged, crit, major, problems, reviewers, prev, reports, carried = {}, 0, 0, [], [], None, [], {}
-    # CHARTER "Format: talk|report|tool|film|game" binds the user's profile; no or unknown Format = generic rubric.
+    ruled: set = set()
+    # CHARTER "Format: talk|report|tool|film|game|paper" binds the user's profile; no or unknown Format = generic rubric.
     profile = scoring_profile(rules.get("format"))
     if profile:
         want = {k["id"]: (float(k["weight"]), k["floor_pct"] / 10) for k in profile["keys"]}
@@ -2144,12 +2583,17 @@ def cmd_score(a) -> None:
         if off or set(weights) - want.keys():
             problems.append(f"Format: {rules['format']}: RUBRIC/FLOOR must match templates/scoring/{rules['format']}.json "
                             f"(differs: {', '.join(off + sorted(set(weights) - want.keys()))}); only the user changes it, "
-                            "on the review-standards page")
+                            "by editing templates/scoring/*.json")
     rows = read_csv(d / "audits" / "scores.csv")
     m = re.search(r"round-(\d+)", str(a.src[0]) if a.src else "")
     rnd = "final" if a.final else str(a.round or (m.group(1) if m else ""))
     if not a.final and not rnd.isdigit():
         score_invalid("round number missing: use audits/round-N/ or --round N")
+    if ro:  # the final gate counts within max_rounds: no review after the last allowed round
+        used = max((int(r["round"]) for r in rows if r["round"].isdigit()), default=0)
+        if (a.final and used >= rules["max_rounds"]) or (not a.final and int(rnd) > rules["max_rounds"]):
+            score_invalid(f"report-only: max_rounds = {rules['max_rounds']} is used up (the final gate counts within it); "
+                          f"round {used}'s result is final (gate.md)")
     before, partial = partial_score(a, fm, rows, rnd)
     core = json.dumps({"weights": weights, "floors": floors, "pass_total": rules["pass_total"], "na": sorted(rules["na"])}, sort_keys=True)
 
@@ -2192,7 +2636,7 @@ def cmd_score(a) -> None:
                 problems.append("--carry-forward needs an earlier scored round")
             elif set(weights) - prev.keys():
                 problems.append("--carry-forward cannot supply new rubric keys; obtain full reviews")
-        elif not prior or prior["result"] not in ("TARGET MET", "USER CHECK"):
+        elif not prior or prior["result"] not in ("TARGET MET", "USER CHECK", RO_DONE):
             problems.append("--reuse-round needs a passing regular round")
         elif json.loads(prior.get("carried") or "{}"):
             problems.append("--reuse-round needs full reviews; this round has carried scores")
@@ -2216,8 +2660,8 @@ def cmd_score(a) -> None:
         reports.append(r)
         omitted = set(weights) - r["dims"].keys()
         if prev and omitted:
-            if profile and "share_ready" in omitted:
-                problems.append(f"{rp.name}: Format: {rules['format']} needs share_ready re-scored every round (Pass A)")
+            if profile and pass_a_key(profile) in omitted:
+                problems.append(f"{rp.name}: Format: {rules['format']} needs {pass_a_key(profile)} re-scored every round (Pass A)")
             if (r["reviewer"] or "").startswith("astra"):
                 problems.append(f"{rp.name}: Astra must score every key every round")
             if (r["reviewer"] or "").startswith(gate_claude(run_value(fm, "gate"))) and int(rnd) % 3 == 0:
@@ -2232,7 +2676,7 @@ def cmd_score(a) -> None:
         for k, v in (carried.get(r["reviewer"], {}) | r["dims"]).items():
             if merged.get(k) is None or (v is not None and v < merged[k]):
                 merged[k] = v
-    missing, more = gate_reviewers(fm, reviewers, a.final, a.astra_pending, a.missing_reason or "")
+    missing, more = gate_reviewers(fm, reviewers, a.final, a.astra_pending, a.missing_reason or "", "" if a.final else str(rnd))
     problems += more
     adjudicated = ""
     split = [] if problems else disagreements(reports, weights)
@@ -2240,13 +2684,17 @@ def cmd_score(a) -> None:
         if not a.adjudication:
             print(f"ADJUDICATE\n{gate_claude(run_value(fm, 'gate')).title()} and GPT disagree; the lead rules in audits/round-N/ADJUDICATION.md and reruns "
                   "score with --adjudication <file>:\n" + "\n".join("  " + s for s in split) +
-                  "\nLines: 'KEY <key> = <score> because …', 'CRITICAL = <n> because …', 'MAJOR = <n> because …'. "
-                  "Pick either reviewer's score or set your own; dismissing a finding needs a reason that cites evidence.")
+                  "\nLines: 'KEY <key> = <score> because …', 'CRITICAL = <n> because …', 'MAJOR = <n> because …', "
+                  "'TOTAL ACCEPTED because …' (accept the merged total; rule separately on disputed keys or critical presence). Each 'because' cites evidence "
+                  "(at least 10 characters). Pick either reviewer's score or set your own. Lowering the critical count also "
+                  "needs 'CONFIRMED BY <file>': a separate fresh reviewer (never the lead or a disputing reviewer) who read "
+                  "both reports, the ruling and the evidence; its file contains the separate lines 'REVIEWER: <identity>' and 'CONFIRM: dismiss'.")
             sys.exit(3)
         ap = Path(a.adjudication) if os.path.isabs(a.adjudication) else d / a.adjudication
         keys, counts, more = parse_adjudication(ap, weights, split=split, critical=crit, d=d)
         problems += more
         merged.update(keys)
+        ruled = set(keys)
         crit, major = counts.get("critical", crit), counts.get("major", major)
         adjudicated = "+lead-ruling"
     if prev:
@@ -2266,7 +2714,10 @@ def cmd_score(a) -> None:
     else:
         uses = [r["use"] or "missing" for r in reports]
     would_use = bool(uses) and all(u == "yes" for u in uses)
-    passed = total >= rules["pass_total"] and not low and crit == 0 and major == 0 and would_use and targets_ok
+    if ro:  # hard checks: critical = 0 and every G row (the profile's hard checks) ✅; totals, floors, majors, USE reported
+        passed = crit == 0 and targets_ok
+    else:
+        passed = total >= rules["pass_total"] and not low and crit == 0 and major == 0 and would_use and targets_ok
     user_note, user_hold = user_calibration(d, rules, rows, candidate, total)
     if user_hold == "same":
         passed = False
@@ -2277,14 +2728,43 @@ def cmd_score(a) -> None:
     if not a.final:
         history[int(rnd)] = total
     totals = [history[k] for k in sorted(history) if a.final or k <= int(rnd)]
+    # Stop-rule score: the reviewers' mean publishable this round (a lead ruling on it replaces the mean).
+    fresh = [r["dims"][STOP_KEY] for r in reports if r["dims"].get(STOP_KEY) is not None]
+    if a.reuse_round is not None and prior:
+        stop_now = stop_value(prior, weights)
+    elif STOP_KEY in weights and fresh and STOP_KEY not in ruled:
+        stop_now = sum(fresh) / len(fresh)
+    else:
+        stop_now = stop_value({"dims": json.dumps(merged), "total": total}, weights)
+    stops = {int(r["round"]): stop_value(r, weights) for r in rows if r["round"].isdigit() and core_of(r) in (None, core)}
+    if not a.final:
+        stops[int(rnd)] = stop_now
+    stop_scores = [stops[k] for k in sorted(stops) if a.final or k <= int(rnd)]
     over_budget = work_hours(fm) >= hours(fm.get("budget_hours")) > 0
     result = "BUDGET" if over_budget else "FINAL FAIL" if a.final else "CONTINUE"
-    if passed:
-        result = "USER CHECK" if user_hold == "earlier" else "FINAL PASS" if a.final else "TARGET MET"
+    stop_line = stop_why = ""
+    if ro and not a.final:
+        stop_line, stop_why = stop_rule(stop_scores, int(rnd), rules["max_rounds"], stop_label(rules))
+        stop_why = stop_why if stop_why.startswith("stop") else ""
+    if ro and not a.final:
+        # Report-only: passing the hard checks ships only once the stop rule (STOP_RULE) says stop; before that, keep
+        # improving. Stopping with a hard check failed goes through the plateau review. Majors and the user's score are
+        # reference only (user_hold is never set), but the delivery summary lists them first.
+        if passed and (stop_why or over_budget):
+            result = RO_DONE
+        elif passed:
+            result = "CONTINUE"
+        elif stop_why and not over_budget:
+            result = "PLATEAU"
+    elif passed:
+        result = RO_DONE if ro else "USER CHECK" if user_hold == "earlier" else "FINAL PASS" if a.final else "TARGET MET"
     elif not a.final and len(totals) > PLATEAU_ROUNDS and totals[-1] - totals[-1 - PLATEAU_ROUNDS] < PLATEAU_GAIN:
         result = "PLATEAU"
+    elif a.final and not ro and not over_budget and crit == 0 and user_hold != "same":
+        result = FIX_SHIP  # no critical problem: fix the list, one fix check, ship; no further gate
+    if result == "PLATEAU":
         last_due = int(fm.get("plateau_round") or 0)
-        if not (fm.get("plateau_review") or "").startswith("due") and int(rnd) - last_due >= PLATEAU_ROUNDS:
+        if not (fm.get("plateau_review") or "").startswith("due") and int(rnd) - last_due >= (1 if ro else PLATEAU_ROUNDS):
             fm["plateau_review"], fm["plateau_round"] = f"due after round {rnd}", rnd
             if not fm.get("next", "").startswith("Plateau review first"):
                 fm["next"] = ("Plateau review first: 2–3 options (hours, expected gain) with a recommendation, sent with marathon.py ask "
@@ -2296,7 +2776,7 @@ def cmd_score(a) -> None:
                  "critical": crit, "major": major, "result": result, "dims": json.dumps(merged, ensure_ascii=False),
                  "hours": f"{work_hours(fm):.2f}", "rubric": rubric,
                  "carried": json.dumps({"round": prior["round"], "reviewers": carried} if carried else {}),
-                 "use": "+".join(uses)})
+                 "use": "+".join(uses), "stop_mean": f"{stop_now:.2f}" if STOP_KEY in weights else ""})
     rows.sort(key=lambda r: (r["round"] == "final", int(r["round"]) if r["round"].isdigit() else 0))
     write_csv(d / "audits" / "scores.csv", rows, CSV_FIELDS)
     if not a.final and int(rnd) >= max((int(r["round"]) for r in rows if r["round"].isdigit()), default=0):
@@ -2312,9 +2792,18 @@ def cmd_score(a) -> None:
                                        f"targets {met}/{n_targets} → {result}")
     write_state(d, fm, body)
     trend = " → ".join(f"{t:.0f}" for t in totals[-5:])
-    print(f"round {rnd}: total {total:.1f} (pass {rules['pass_total']:g}; trend {trend}); below floor: {', '.join(low) or 'none'}; "
-          f"critical {crit}; major {major}; would use as is: {'+'.join(uses) or 'none'}; "
-          f"targets {met}/{n_targets}{'' if targets_ok else ' (not all met)'}")
+    if ro:
+        print(f"round {rnd}: total {total:.1f} (report only / 总分只报告, no pass mark; trend {trend}); "
+              f"below 参考 floor (reference only): {', '.join(low) or 'none'}; critical {crit}; major {major}; "
+              f"would use as is: {'+'.join(uses) or 'none'}; targets {met}/{n_targets}")
+        print(f"hard checks: {'pass' if passed else 'FAIL'} (critical = {crit}, G rows {met}/{n_targets}; the gate passes on "
+              "critical = 0 and every G row ✅)")
+        if not a.final:
+            print(f"stop rule: {stop_line} · " + (stop_why or f"keep going ({rules['max_rounds'] - int(rnd)} round(s) left)"))
+    else:
+        print(f"round {rnd}: total {total:.1f} (pass {rules['pass_total']:g}; trend {trend}); below floor: {', '.join(low) or 'none'}; "
+              f"critical {crit}; major {major}; would use as is: {'+'.join(uses) or 'none'}; "
+              f"targets {met}/{n_targets}{'' if targets_ok else ' (not all met)'}")
     if earlier:
         last = max(earlier, key=lambda r: int(r["round"]))
         old = json.loads(last.get("dims") or "{}")
@@ -2326,23 +2815,38 @@ def cmd_score(a) -> None:
         print("plateau review due: write 2–3 options with a recommendation, send them with marathon.py ask and keep going on the "
               "recommendation (gate.md); STATE next is set")
     for r in reports:
-        if r["use"] is None:
-            print(f"USE line missing in {r['reviewer'] or 'a report'}: done needs both reviewers' 'USE: yes'. Ask that reviewer "
-                  "for the line (gate-prompt.md) and score again.")
+        if r["use"] is None and not ro:
+            print(f"USE line missing in {r['reviewer'] or 'a report'}: ask that reviewer for the line (gate-prompt.md) and score again.")
         elif r["use"] == "no" and not (r["critical"] or r["major"]):
             print(f"{r['reviewer'] or 'a reviewer'} would not use it as is but lists no critical or major problem: ask which "
                   "problems stop it and add them to the problem list.")
-    if not passed and total >= rules["pass_total"] and not low and (major or not would_use):
-        print("not done: the score is only the floor. Done means no critical or major problem left and both reviewers "
-              "ending with USE: yes (gate.md, Pass and final). Fix the problem list from the top.")
+    for r in reports:
+        label = r["reviewer"] or "a reviewer"
+        if r["better"]:
+            print(f"BETTER from {label}: " + " | ".join(r["better"]))
+        elif a.final:
+            print(f"no BETTER lines from {label}: ask that reviewer for 1-3 ways to make the work better (gate-prompt.md)")
+    if any(r["better"] for r in reports):
+        print("decide each BETTER idea in DECISIONS: adopt (G row marked added), propose in the next ask, or drop with a reason "
+              "(better.md)")
+    if result == FIX_SHIP:
+        print("no critical problem: fix every listed problem from the top; one fix check (gate.md) confirms the major problems and "
+              "any unmet G row; minor problems are fixed without a check; then ship. No further gate.")
+    elif a.final and not ro and not passed and crit:
+        print("a critical problem at the final gate: fix the list, confirm with a fix check (gate.md), then one more final gate.")
+    elif not a.final and not ro and not passed:
+        print("fix the problem list from the top and confirm the fixes with a fix check (gate.md), not another gate; the next "
+              "gate is the final one before delivery.")
     if rnd == "1" and not fm.get("direction"):
-        print("direction check not sent yet: send the user a preview and ask about direction now "
-              "(marathon.py ask, default: keep going; gate.md)")
+        print("direction check not sent yet: send the user a preview, ask about direction and add 1-3 improvement "
+              "proposals with your pick preselected (marathon.py ask, default: keep going; SKILL.md)")
     for reviewer, dims in carried.items():
         values = ", ".join(f"{k}={'n/a' if v is None else f'{v:g}'}" for k, v in dims.items())
         print(f"carried from round {prior['round']} for {reviewer}: {values}")
     if user_note:
         print(user_note)
+    if result == RO_DONE:
+        print(delivery_summary(rules, major))
     print(result)
 
 
@@ -2353,9 +2857,10 @@ def user_calibration(d: Path, rules: dict, rows: list, candidate: str | None, to
     notes = [f"warning: unreadable CHARTER line {line!r} (USER_SCORE: <n> sha=<sha> or USER_GO: sha=<sha>)"
              for line in rules.get("user_bad", [])]
     current = None
+    pass_total = rules.get("pass_total")  # None for report-only scores: the user's score is a reference, never a hold
     for u in rules.get("user") or []:
         sha = resolve_artifact(d, u["sha"])
-        if not sha and (u["score"] is None or u["score"] >= rules["pass_total"]):
+        if not sha and (u["score"] is None or pass_total is None or u["score"] >= pass_total):
             notes.append(f"warning: user approval on unknown commit {u['sha']} ignored")  # a typo must not release
             continue
         current = u | {"resolved": sha}
@@ -2372,10 +2877,13 @@ def user_calibration(d: Path, rules: dict, rows: list, candidate: str | None, to
         gap = same_rules[-1] - u["score"]
         note += f"; reviewers gave that artifact {same_rules[-1]:.1f} (gap {gap:+.1f}); calibrated estimate now {total - gap:.1f}"
     notes.append(note)
-    if u["score"] >= rules["pass_total"]:
+    if pass_total is None:
+        notes[-1] += " (reference only: scores are report only; take the user's reasons into the problem list)"
+        return "\n".join(notes), ""
+    if u["score"] >= pass_total:
         return "\n".join(notes), ""
     if sha and sha == candidate:
-        notes[-1] += f"; the user scored this artifact below {rules['pass_total']:g}: it cannot pass"
+        notes[-1] += f"; the user scored this artifact below {pass_total:g}: it cannot pass"
         return "\n".join(notes), "same"
     notes[-1] += ("; reviewers alone cannot release: preview it, show the user how each of their reasons was fixed and "
                   "record a new USER_SCORE or USER_GO (gate.md, references/review-principles.md)")
@@ -2385,7 +2893,7 @@ def user_calibration(d: Path, rules: dict, rows: list, candidate: str | None, to
 # ---------- environment ----------
 def _run(cmd: list, timeout: int = 15, *, input: str | None = None, errors: str = "replace") -> subprocess.CompletedProcess | None:
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors=errors, timeout=timeout, input=input, stdin=subprocess.DEVNULL if input is None else None)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors=errors, timeout=timeout, input=input, stdin=subprocess.DEVNULL if input is None else None, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -2407,7 +2915,8 @@ def cmd_preflight(a) -> None:
     def ok(name, good, note=""):
         rows.append((name, "OK" if good else "MISSING", note))
 
-    for exe in ("python", "git", "node", "npx", "gh"):
+    ok("python 3.10+", sys.version_info >= (3, 10), sys.executable)
+    for exe in ("git", "node", "npx", "gh"):
         ok(exe, bool(shutil.which(exe)))
     if shutil.which("gh"):
         r = _run(["gh", "auth", "status"])
@@ -2456,33 +2965,49 @@ def cmd_logins(a) -> None:
 
 
 HOOK_ID = "marathon/scripts/stop_hook.py"
-HOOK_CMD = f'"{Path(sys.executable).resolve().as_posix()}" "{(SKILL / "scripts/stop_hook.py").resolve().as_posix()}"'
+COMPACT_HOOK_ID = "marathon/scripts/compact_hook.py"
+
+
+def _hook_cmd(script: str) -> str:
+    return f'"{Path(sys.executable).resolve().as_posix()}" "{(SKILL / "scripts" / script).resolve().as_posix()}"'
+
+
+HOOK_CMD = _hook_cmd("stop_hook.py")
+# (event, matcher, id, command). Stop keeps a running lead going; PreCompact tells Claude Code's summary what a lead must
+# keep, and SessionStart(compact) re-anchors the lead from its files after any compaction (idle or window), 2026-11-17.
+MARATHON_HOOKS = (("Stop", "", HOOK_ID, HOOK_CMD),
+                  ("PreCompact", "", COMPACT_HOOK_ID, _hook_cmd("compact_hook.py")),
+                  ("SessionStart", "compact", COMPACT_HOOK_ID, _hook_cmd("compact_hook.py")))
 
 
 def set_hook(enabled: bool) -> str:
-    """Add or remove the Stop hook in settings.json. It is present only while some marathon project is running here."""
+    """Add or remove marathon's hooks in settings.json. They are present only while some marathon project is running here,
+    and each exits at once for a session that is not a registered lead."""
     p = HOME / "settings.json"
     for _ in range(3):
         before = p.read_text(encoding="utf-8-sig") if p.exists() else "{}"
         s = json.loads(before)
         hooks = s.setdefault("hooks", {})
-        stop = hooks.setdefault("Stop", [])
-        matches = [h for e in stop for h in e.get("hooks", []) if HOOK_ID in h.get("command", "")]
-        present = bool(matches)
-        if (enabled and len(matches) == 1 and matches[0].get("command") == HOOK_CMD) or (not enabled and not present):
-            if not stop:
-                hooks.pop("Stop")
+        changed = False
+        for event, matcher, hid, cmd in MARATHON_HOOKS:
+            entries = hooks.setdefault(event, [])
+            matches = [(e, h) for e in entries for h in e.get("hooks", []) if hid in h.get("command", "")]
+            wanted = (len(matches) == 1 and matches[0][1].get("command") == cmd and (matches[0][0].get("matcher") or "") == matcher
+                      ) if enabled else not matches
+            if not wanted:
+                changed = True
+                kept = []
+                for entry in entries:
+                    remaining = [h for h in entry.get("hooks", []) if hid not in h.get("command", "")]
+                    if remaining or not entry.get("hooks"):
+                        kept.append(dict(entry, hooks=remaining) if entry.get("hooks") else entry)
+                entries[:] = kept
+                if enabled:
+                    entries.append({"matcher": matcher, "hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
+            if not entries:
+                hooks.pop(event)
+        if not changed:
             return "hook already " + ("installed" if enabled else "absent")
-        kept = []
-        for entry in stop:
-            remaining = [h for h in entry.get("hooks", []) if HOOK_ID not in h.get("command", "")]
-            if remaining or not entry.get("hooks"):
-                kept.append(dict(entry, hooks=remaining) if entry.get("hooks") else entry)
-        stop[:] = kept
-        if enabled:
-            stop.append({"matcher": "", "hooks": [{"type": "command", "command": HOOK_CMD, "timeout": 10}]})
-        elif not stop:
-            hooks.pop("Stop")
         if (p.read_text(encoding="utf-8-sig") if p.exists() else "{}") != before:
             continue  # changed underneath us: redo on the fresh content
         atomic_write(p, json.dumps(s, indent=2, ensure_ascii=False) + "\n")
@@ -2497,7 +3022,9 @@ def cmd_install_hook(a) -> None:
 # ---------- worker ledger (audits/workers.csv), usage ledger, lead rotation ----------
 WORKER_FIELDS = ["id", "started", "ended", "agent", "model", "effort", "class", "status", "first_pass", "fix_lines",
                  "critical", "major", "minutes", "input", "cached", "output", "thread", "report", "note", "backend"]
-TERMINAL_WORKER_STATUSES = {"done", "partial", "failed", "timeout", "fallback"}
+# asking: the worker stopped with questions for the lead and keeps its thread and scratch; a steer with the answer
+# continues it. It has ended (wait returns), but it is not a result: worker_stats leaves it out.
+TERMINAL_WORKER_STATUSES = {"done", "partial", "failed", "timeout", "fallback", "asking"}
 WORKER_CLASSES = ("build", "ui", "test", "data", "research", "ops", "gate")
 
 
@@ -2636,6 +3163,8 @@ def model_family(r: dict) -> str:
     a, m = (r.get("agent") or "").lower(), (r.get("model") or "").lower()
     if a == "codex" or "gpt" in m:
         return "codex"
+    if a == "agy" or "gemini" in m:
+        return "gemini"
     return next((k for k in ("opus", "sonnet", "haiku", "fable") if k in m), m or a or "?")
 
 
@@ -2652,7 +3181,7 @@ def model_key(r: dict) -> str:
 
 
 def model_role(model: str) -> str:
-    """'gpt-6-astra' / 'gpt-6.2-astra' -> 'astra'; other names unchanged. Old ledger rows keep their id but count as their role."""
+    """Any 'gpt-<version>-astra' -> 'astra' (sol and luna alike); other names unchanged. Old ledger rows keep their id but count as their role."""
     m = re.fullmatch(r"gpt-\d+(?:\.\d+)?-(astra|sol|luna)", model or "")
     return m[1] if m else model
 
@@ -2666,7 +3195,7 @@ def worker_stats(rows: list[dict]) -> dict:
     """(exact model/effort, class) -> usage and fully assessed quality samples."""
     out: dict = {}
     for r in rows:
-        if (r.get("status") not in TERMINAL_WORKER_STATUSES - {"fallback"} or r.get("class") == "gate"
+        if (r.get("status") not in TERMINAL_WORKER_STATUSES - {"fallback", "asking"} or r.get("class") == "gate"
                 or (r.get("note") or "").startswith("bake-off ")):
             continue
         s = out.setdefault((model_key(r), r.get("class") or "?"),
@@ -2687,6 +3216,17 @@ def worker_stats(rows: list[dict]) -> dict:
 def running_workers(d: Path) -> list[str]:
     return [r["id"] for r in read_workers(d) if r.get("started") and not r.get("ended")
             and r.get("status") not in TERMINAL_WORKER_STATUSES]
+
+
+def asking_workers(d: Path) -> list[dict]:
+    """Workers that stopped with questions for the lead and wait for a steer with the answer."""
+    return [r for r in read_workers(d) if r.get("status") == "asking"]
+
+
+def asking_line(rows: list[dict]) -> str:
+    return (f"Asking the lead ({len(rows)}): " + ", ".join(f"{r['id']} ({r.get('report') or 'report ?'})" for r in rows)
+            + ". Answer each from CHARTER, PROMPTS, STATE and research with `codex_worker.py steer <dir> --id <id> \"<answer>\"`; "
+            "a question only the user can decide goes through `marathon.py ask`.") if rows else ""
 
 
 def cmd_worker(a) -> None:
@@ -2894,17 +3434,20 @@ def usage_ledger(d: Path, by_role: bool = False) -> list[dict]:
         dest["costs"] = costs
         dest["usd"] = sum(costs.values()) if all(v is not None for v in costs.values()) else None
         dest["total"] = sum(dest[k] for k in USAGE_TYPES)
-    cx = part("Codex runs")
+    subs = {"codex": part("Codex runs"), "gemini": part("Gemini runs")}
     for r in read_workers(d):
-        if model_family(r) == "codex":
+        if (dest := subs.get(model_family(r))) is not None:
             u = dict.fromkeys(USAGE_KEYS, 0)
             u.update(input=int(hours(r.get("input")) - hours(r.get("cached"))),
                      cache_read=int(hours(r.get("cached"))), output=int(hours(r.get("output"))))
             u["models"] = {r.get("model") or "unknown": dict(u)}
-            add(cx, u)
-    for r in [cx, *cx["models"].values()]:
-        r.update(total=sum(r[k] for k in USAGE_TYPES), usd=None, costs=dict.fromkeys(USAGE_TYPES), lower_bound=False)
-    out.append(cx)
+            add(dest, u)
+    for cx in subs.values():
+        for r in [cx, *cx["models"].values()]:
+            r.update(total=sum(r[k] for k in USAGE_TYPES), usd=None, costs=dict.fromkeys(USAGE_TYPES), lower_bound=False)
+    out.append(subs["codex"])
+    if subs["gemini"]["runs"]:   # only projects that ran Gemini workers show the row
+        out.append(subs["gemini"])
     return out
 
 
@@ -2919,9 +3462,9 @@ def usage_dollars(r: dict, key: str | None = None) -> str:
 def cmd_usage(a) -> None:
     full = getattr(a, "full", False) or getattr(a, "by_role", False)
     rows = usage_ledger(Path(a.dir).resolve(), by_role=getattr(a, "by_role", False))
-    claude = rows[:-1]
+    claude = [r for r in rows if r["part"] not in SUBSCRIPTION_PARTS]
     total = sum(r["usd"] for r in claude) if all(r["usd"] is not None for r in claude) else None
-    print("API-equivalent $ (list prices); tokens in millions; Codex runs are on the subscription")
+    print("API-equivalent $ (list prices); tokens in millions; Codex and Gemini runs are on subscriptions")
     print(f"{'part / model':<30}{'runs':>5}{'tokens':>9}{'read':>6}{'$ input':>9}{'$ write':>9}{'$ read':>9}{'$ output':>10}{'$ total':>10}{'share':>7}")
 
     def show(label, r, codex):
@@ -2935,7 +3478,7 @@ def cmd_usage(a) -> None:
             f"{usage_dollars(r, k):>{w}}" for k, w in zip(USAGE_TYPES, (9, 9, 9, 10))) + f"{usage_dollars(r):>10}{share:>7}")
 
     for r in rows:
-        codex = r["part"] == "Codex runs"
+        codex = r["part"] in SUBSCRIPTION_PARTS
         if not full or len(r["models"]) == 1 or codex:
             show(r["part"], r, codex)
         else:
@@ -2958,13 +3501,14 @@ def cmd_config(a) -> None:
     fm = read_state(Path(a.dir).resolve())[0] if a.dir else {"profile": DEFAULT_PROFILE}
     if getattr(a, "models", False):
         print("codex_backends " + run_value(fm, "codex_backends"))
+        choice = len(AUTO_PAIR) if auto_workers(fm) else 0   # auto: either of the first two, picked per task by quota
         for i, n in enumerate(worker_chain(fm)):
             agent, model, eff = resolve_model(n)
-            print(f"{'primary ' if i == 0 else 'fallback'} {n:<8} {agent:<7}{model}{' ' + eff if eff else ''}")
+            print(f"{'auto    ' if i < choice else 'primary ' if i == 0 else 'fallback'} {n:<8} {agent:<7}{model}{' ' + eff if eff else ''}")
     elif a.profiles:
         for k, p in PROFILES.items():
             if k != LEGACY_PROFILE or run_value(fm, "profile") == LEGACY_PROFILE:
-                print(f"{k:<11}{p['name']:<10}{p['about']}")
+                print(f"{k:<11}{p['name']:<13}{p['about']}")
     else:
         print("\n".join(run_config(fm, short=a.short)))
 
@@ -2973,12 +3517,26 @@ def cmd_handoff(a) -> None:
     """Save checkpoint notes, or prepare a quiet-point transfer completed by successor claim."""
     d = Path(a.dir).resolve()
     fm, body = read_state(d)
+    if getattr(a, "watch", None) is not None:
+        # In the Claude app a successor started by the lead is a card that waits for the user's click (2026-11-17: 16 h idle).
+        start = fm.get("handoff_pending")
+        if not start:
+            print("no hand-off pending")
+            return
+        deadline = time.time() + a.watch * 60
+        while time.time() < deadline:
+            time.sleep(max(0.2, min(30.0, deadline - time.time())))
+            if read_state(d)[0].get("handoff_pending") != start:
+                print("hand-off no longer pending (the successor claimed, or it was aborted): check STATE before ending this lead")
+                return
+        print(f"no successor claimed within {a.watch:g} min: run marathon.py handoff-abort {d}, withdraw the successor card "
+              "(dismiss_task), and keep leading here; Claude Code compacts the context by itself")
+        return
     if getattr(a, "abort", False):
         fm.pop("handoff_pending", None)
         write_state(d, fm, body)
         print("handoff aborted; the old lead keeps running")
         return
-    original_body = body
     running = [] if a.save_only else running_workers(d)
     if running and not a.force:
         raise SystemExit(f"workers still running ({', '.join(running)}): their notices come back to this session. "
@@ -2989,20 +3547,33 @@ def cmd_handoff(a) -> None:
         fm["lead_sessions"] = ",".join(lead_sessions(fm))
         fm["handoff_pending"] = fm.get("handoff_pending") or iso()
     label = "checkpoint" if a.save_only else f"rotation {n}"
-    lines = [f"- {iso()} {label}: {a.why}", f"- next: {fm.get('next', '?')}"] + [f"- {x}" for x in (a.note or [])]
+    live = [r for r in read_workers(d) if r["id"] in set(running_workers(d))]
+    lines = ([f"- {iso()} {label}: {a.why or 'before going idle'}", f"- next: {fm.get('next', '?')}"]
+             + [f"- running {r['id']} ({r.get('model') or '?'}, since {r.get('started') or '?'}): report {r.get('report') or '?'}" for r in live]
+             + [f"- asking {r['id']}: questions in {r.get('report') or '?'}; answer with steer" for r in asking_workers(d)]
+             + [f"- {x}" for x in (a.note or [])])
     resume_prompt = (f"Resume marathon {d} (lead rotation {n}). Read STATE.md (Handoff section first) and CHARTER.md, "
                      f"run marathon.py claim {d}, then continue from next. Do not re-read old transcripts.")
     if not a.save_only:
         lines.append("- Resume prompt: " + resume_prompt)
     body = set_section(body, "Handoff", lines) if "## Handoff\n" in body else body.rstrip("\n") + "\n\n## Handoff\n" + "\n".join(lines) + "\n"
+    stamp = now().isoformat(timespec="seconds")  # compared with file times by stop_hook.handoff_stale, so seconds
     if a.save_only:
-        raw = (d / "STATE.md").read_text(encoding="utf-8-sig")
-        state_transaction(d, raw.removesuffix(original_body) + body)
-        print("Handoff notes saved (checkpoint)")
+        raw = (d / "STATE.md").read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        head = re.match(r"^---\n.*?\n---\n?", raw, re.S).group(0)  # raw front matter: custom keys and quoting stay as written
+        if re.search(r"(?m)^handoff_at:.*$", head):
+            head = re.sub(r"(?m)^handoff_at:.*$", f"handoff_at: {stamp}", head, count=1)
+        else:
+            head = re.sub(r"\n---\n?$", f"\nhandoff_at: {stamp}\n---\n", head, count=1)
+        state_transaction(d, head + body)
+        print("Handoff notes saved (checkpoint)" + (f"; running: {', '.join(r['id'] for r in live)}" if live else ""))
         return
+    fm["handoff_at"] = stamp
     write_state(d, fm, body)
     print("handoff pending: start the successor; keep this lead running until the successor runs claim.")
     print(f"If the successor cannot start, run marathon.py handoff-abort {d}.")
+    print(f"Claude app: the successor card waits for a click. Start `marathon.py handoff {d} --watch 15` in the background "
+          "right after it and abort when it reports no claim.")
     print("RESUME PROMPT (start the new lead session with exactly this):")
     print(f"Resume marathon {d} (lead rotation {n}). Read STATE.md (Handoff section first) and CHARTER.md, "
           f"run marathon.py claim {d}, then continue from next. Do not re-read old transcripts.")
@@ -3315,6 +3886,11 @@ def main() -> None:
     p = parser("init", cmd_init); p.add_argument("--type", required=True, choices=["game", "site", "research"])
     p.add_argument("--format", choices=sorted(x.stem for x in SCORING_DIR.glob("*.json")),
                    help="the user's scoring profile for this kind of deliverable; omit when it fits none (generic rubric)")
+    p.add_argument("--revamp", choices=["hold", "go"],
+                   help="needs the separate revamp skill: a revamp of an existing deliverable; scores become report-only, CHARTER gets the "
+                        "revamp G rows (scorecard, blind review PASS, frozen), the Revamp line and the go-live rule; hold = wait "
+                        "for the user's go-live words, go = the request already says to go live")
+    p.add_argument("--go-quote", help="with --revamp go: the user's go-live words, verbatim (重做并上线)")
     p.add_argument("--title", required=True); p.add_argument("--budget", type=float, default=12)
     p.add_argument("--mode", default="balanced", choices=["fast", "balanced", "efficient"])
     p.add_argument("--anywhere", action="store_true", help="compatibility flag; init accepts any directory")
@@ -3323,7 +3899,7 @@ def main() -> None:
     p = parser("claim", cmd_claim)
     p = parser("wait", cmd_wait, "gate-wait"); p.add_argument("what", nargs="?"); p.add_argument("--clear", action="store_true")
     p.add_argument("--for", dest="for_ids", help="worker ids: block until they end, at most --max minutes")
-    p.add_argument("--max", type=float, default=120)
+    p.add_argument("--max", type=float, default=55, help="minutes (default 55, inside the 1-hour prompt cache)")
     p.add_argument("--gate", action="store_true"); p.add_argument("--round", type=int); p.add_argument("--start", action="store_true")
     p = parser("log", cmd_log); p.add_argument("text", nargs="?"); p.add_argument("--lead", action="store_true")
     p.add_argument("--at")
@@ -3331,6 +3907,9 @@ def main() -> None:
     p.add_argument("text"); p.add_argument("--add", action="store_true", help="now: add a bullet instead of replacing the section")
     p = parser("backends", cmd_backends, directory=False, help="this PC's Codex backend order for every project")
     p.add_argument("order", nargs="?", help="subscription or api (put first), a comma list, or default; omit to show")
+    p = parser("deliver", cmd_deliver, help="record a live link or output file in STATE Deliverables (progress reports list them)")
+    p.add_argument("name"); p.add_argument("target", nargs="?", help="URL, or a path relative to the project (folder or glob allowed)")
+    p.add_argument("--remove", action="store_true")
     p = parser("set", cmd_set); p.add_argument("pairs", nargs="*")
     p.add_argument("--status", choices=STATUSES); p.add_argument("--reason")
     p = parser("status", cmd_status, "report", "overview", directory="?", description="Without dir: scan immediate child folders of MARATHON_REPOS_ROOT if set; otherwise ~/repos and the current folder\'s parent. MARATHON_OVERVIEW_GLOBS overrides these patterns (os.pathsep-separated). Include registered projects in either case.")
@@ -3358,24 +3937,56 @@ def main() -> None:
     p = parser("preflight", cmd_preflight, "logins", directory=False); p.add_argument("--type", default="site", choices=["game", "site", "research"])
     p.add_argument("--logins", nargs="+"); p.add_argument("urls", nargs="*", help=argparse.SUPPRESS)
     p = parser("install-hook", cmd_install_hook, directory=False); p.add_argument("--remove", action="store_true")
-    p = parser("worker", cmd_worker, "workers", help="list quality, or update a worker row by id (key=value; +N adds)")
+    p = parser("worker", cmd_worker, "workers", help="list quality, or update a worker row by id (key=value; +N adds)",
+               formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""codex_worker.py records its own workers. Record native Claude agents and bridge workers yourself:
+  worker <dir> W12 agent=claude model=sonnet effort=high class=build
+  worker <dir> W12 status=done minutes=12 input=12345 output=678
+  worker <dir> W12 first_pass=y fix_lines=0 critical=0 major=0
+A final status fills an empty `ended`; an empty status clears it, and another status clears it unless `ended` is given.
+`backend` is the Codex backend actually used. Without an id: finished-worker statistics by model, effort and class
+(--pool adds the other marathon projects found on this PC). Token accounting: marathon.py usage.""")
     p.add_argument("id", nargs="?"); p.add_argument("pairs", nargs="*")
     p.add_argument("--pool", action="store_true", help="include every marathon project on this PC")
     p = parser("usage", cmd_usage, help="token ledger: lead sessions, Claude sub-agents, Codex runs")
     p.add_argument("--by-role", action="store_true", help="group Claude sub-agents by metadata role")
     p.add_argument("--full", action="store_true")
     p = parser("handoff", cmd_handoff, "handoff-abort", help="prepare lead rotation; retain the old lead until the successor claims")
-    p.add_argument("--why"); p.add_argument("--abort", action="store_true"); p.add_argument("--note", action="append")
+    p.add_argument("--why", help="start a fresh-lead transfer (only when the user asks); prints the successor's prompt")
+    p.add_argument("--abort", action="store_true", help="withdraw a transfer the successor never claimed")
+    p.add_argument("--note", action="append", help='repeatable: "pending: <instructions not yet done, verbatim, or none>" and '
+                                                   '"believe: <judgments not written anywhere else, or none>"')
     p.add_argument("--force", action="store_true"); p.add_argument("--save-only", action="store_true", help="write Handoff notes only; no transfer")
+    p.add_argument("--watch", type=float, metavar="MIN", help="wait up to MIN minutes for the successor's claim (run in the background)")
     p = parser("config", cmd_config, "models", directory="?", help="the run configuration (profile, lead, workers, gate) to show the user")
     p.add_argument("--short", action="store_true"); p.add_argument("--profiles", action="store_true")
     p.add_argument("--models", action="store_true"); p.add_argument("--name")
-    p = parser("ask", cmd_ask, help="question widget, answers and deadline defaults")
+    p = parser("ask", cmd_ask, help="question widget, answers and deadline defaults", formatter_class=argparse.RawDescriptionHelpFormatter,
+               epilog="""Forms:
+  one question   ask <dir> "question" --options "A|B" --default A
+  several        ask <dir> --file <dir>/.tmp/questions.json
+                 a UTF-8 JSON array: [{"id":"mode","text":"Worker mode?","options":["codex","gemini","claude"],"default":"codex"}]
+                 at most five (auto_resume may be a sixth), text up to 160 characters, up to 8 options;
+                 "must_decide": true for login, payment, publishing, deletion, more budget: no default is ever applied
+  timer          ask <dir> --resolve --at-deadline   polls STATE at most 15 s apart until answered or expired; locks are
+                 released while it sleeps.
+                 Claude: run it in the background, its exit wakes the lead. Codex: foreground only when nothing else is
+                 left to do, otherwise ask <dir> --status at the next step.
+  reply          ask <dir> --resolve --answers "<reply>"   同意 / agree / ok accepts the ordinary defaults, with overrides
+                 such as 同意 2A; before the deadline a partial reply stays WAIT and lists what is unanswered.
+At or after the deadline, resolving takes the answers given, applies the ordinary defaults to the rest and parks unanswered
+must-decide items. ask records the Decisions and clears the open set; the lead applies the choices to CHARTER and the
+configuration. A reply to a set that has closed is recorded for the lead, not applied. Resolve an open set before replacing it. Show the printed HTML unchanged with show-widget when
+available, else its text fallback.""")
     p.add_argument("question", nargs="?", help='one question: ask <dir> "question" --options "A|B" --default A')
-    p.add_argument("--options"); p.add_argument("--default")
+    p.add_argument("--options", help='choices separated by |; each says in one sentence what happens if it is chosen')
+    p.add_argument("--default", help="an option's text or letter; without it, the first option")
     g = p.add_mutually_exclusive_group()
-    g.add_argument("--file"); g.add_argument("--resolve", action="store_true"); g.add_argument("--status", action="store_true")
-    p.add_argument("--wait", type=float); p.add_argument("--answers"); p.add_argument("--at-deadline", action="store_true")
+    g.add_argument("--file", help="several questions as a JSON array (see below)")
+    g.add_argument("--resolve", action="store_true", help="close the open set: with --answers, or --at-deadline")
+    g.add_argument("--status", action="store_true", help="show the open set and its deadline")
+    p.add_argument("--wait", type=float, help="minutes before defaults apply (default ask_wait, 10; 0 applies them at once)")
+    p.add_argument("--answers", help="the user's reply, as written")
+    p.add_argument("--at-deadline", action="store_true", help="with --resolve: wait for the deadline, then apply the defaults")
     p = parser("lock", cmd_lock, help="machine-wide browser lease"); p.add_argument("resource", choices=["browser"])
     p.add_argument("--owner", required=True); p.add_argument("--ttl", type=float, default=30); p.add_argument("--force", action="store_true")
     g = p.add_mutually_exclusive_group(); g.add_argument("--release", action="store_true"); g.add_argument("--status", action="store_true")
@@ -3398,7 +4009,7 @@ def main() -> None:
             if not a.urls: ap.error("logins requires urls")
             a.logins = a.urls
     elif a.cmd in ("handoff", "handoff-abort"):
-        if not a.abort and a.why is None: ap.error("handoff requires --why or --abort")
+        if not a.abort and a.watch is None and a.why is None and not a.save_only: ap.error("handoff requires --why or --abort")
     elif a.cmd in ("config", "models"):
         if not (a.models or a.profiles) and not a.dir: ap.error("config requires dir or --models")
     if a.f == cmd_log and a.text == "-":

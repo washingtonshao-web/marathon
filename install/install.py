@@ -16,20 +16,25 @@ def remove_hook(home):
     if not settings.exists(): return
     before = settings.read_text(encoding='utf-8-sig')
     data = json.loads(before)
-    stop = data.get('hooks', {}).get('Stop', [])
-    kept = []
-    for entry in stop:
-        hooks = entry.get('hooks', [])
-        remaining = [h for h in hooks if 'marathon/scripts/stop_hook.py' not in h.get('command', '').replace('\\', '/')]
-        if remaining or not hooks: kept.append(dict(entry, hooks=remaining) if hooks else entry)
-    if kept == stop: return
-    if kept: data['hooks']['Stop'] = kept
-    else: data['hooks'].pop('Stop', None)
+    ours = ('marathon/scripts/stop_hook.py', 'marathon/scripts/compact_hook.py')
+    changed = False
+    for event in ('Stop', 'PreCompact', 'SessionStart'):
+        entries = data.get('hooks', {}).get(event, [])
+        kept = []
+        for entry in entries:
+            hooks = entry.get('hooks', [])
+            remaining = [h for h in hooks if not any(o in h.get('command', '').replace('\\', '/') for o in ours)]
+            if remaining or not hooks: kept.append(dict(entry, hooks=remaining) if hooks else entry)
+        if kept != entries:
+            changed = True
+            if kept: data['hooks'][event] = kept
+            else: data['hooks'].pop(event, None)
+    if not changed: return
     temporary = settings.with_name('.marathon-settings-' + uuid.uuid4().hex + '.tmp')
     try:
         temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
         if settings.read_text(encoding='utf-8-sig') != before:
-            raise SystemExit('settings.json changed during uninstall; rerun uninstall to remove its Marathon hook.')
+            raise SystemExit('settings.json changed during uninstall; rerun uninstall to remove its Marathon hooks.')
         temporary.replace(settings)
     finally:
         temporary.unlink(missing_ok=True)
@@ -90,8 +95,10 @@ def main():
     if (home / '.claude').is_dir(): roots.append(home / '.claude')
     codex = Path(os.environ.get('CODEX_HOME') or home / '.codex').expanduser().resolve()
     if os.environ.get('CODEX_HOME') or codex.is_dir(): roots.append(codex)
-    if not roots:
-        roots = [home / '.claude']
+    # Gemini (Antigravity CLI) workers read skills from ~/.gemini/config/skills
+    if (home / '.gemini').is_dir(): roots.append(home / '.gemini' / 'config')
+    if not [r for r in roots if r.name != 'config']:
+        roots.append(home / '.claude')
         print('Neither Claude Code nor Codex configuration was found; installing for Claude Code.')
     roots = list(dict.fromkeys(roots))
     for root in roots:

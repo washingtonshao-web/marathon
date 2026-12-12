@@ -58,7 +58,7 @@ page = TMP / "host.html"
 page.write_text('<!doctype html><meta charset="utf-8"><script>' + js + '</script>', encoding="utf-8")
 # An explicit body lets the script append test frames even when Chrome executes it immediately.
 page.write_text(page.read_text(encoding="utf-8").replace('<script>', '<body><script>', 1), encoding="utf-8")
-r = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check",
+r = subprocess.run([chrome, "--headless=new", "--mute-audio", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check",
                     "--disable-background-networking", "--user-data-dir=" + str(TMP / "profile"), "--dump-dom", "--virtual-time-budget=3000", page.as_uri()],
                    capture_output=True, timeout=45, stdin=subprocess.DEVNULL)
 (TMP / "dom.html").write_bytes(r.stdout)

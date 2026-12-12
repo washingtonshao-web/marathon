@@ -18,7 +18,7 @@ Every problem the user points out gets a row in their words, plus the steps that
 | U1 | | | open | |
 
 ## Benchmark
-Format: <set by init --format (talk | report | tool | film | game); left like this when the deliverable fits no profile>
+Format: <set by init --format (talk | report | tool | film | game | paper); left like this when the deliverable fits no profile>
 <the gold standard of that same format, and what "as good as it" concretely means here>
 
 Adjusted bar (only when the benchmark is out of reach; also edit the FLOOR line below):
@@ -26,13 +26,13 @@ Adjusted bar (only when the benchmark is out of reach; also edit the FLOOR line 
 |---|---|---|
 
 ## Acceptance targets
-Hard targets, each checked by a script or a count. Put ✅ in the Status cell only when the check passed on the current build; `marathon.py score` counts ✅ rows and requires all of them for TARGET MET.
+Hard targets, each checked by a script or a count. Put ✅ in the Status cell only when the check passed on the current build; `marathon.py score` counts ✅ rows and requires all of them for TARGET MET (and for DELIVER (report-only) when scores are report-only; `init --format paper` writes the profile's hard checks as G rows).
 | # | Criterion | Target | How measured | Status |
 |---|---|---|---|---|
 | G1 | | | | – |
 
 ## Gate rubric
-Machine-read by `marathon.py score`: keys must match the gate's SCORES line exactly; weights sum to 100. Optional lines: `FLOOR: key=7, …` (default 8 per key), `PASS_TOTAL: 85`, and `NA:` listing the only keys a reviewer may mark n/a (e.g. map_dataviz for a site without maps). Fix these before the first gate.
+Machine-read by `marathon.py score`: keys must match the gate's SCORES line exactly; weights sum to 100. Optional lines: `FLOOR: key=7, …` (default 8 per key), `PASS_TOTAL: 85`, `REPORT_ONLY: max_rounds=3` (scores reference only, no pass mark; the gate passes on critical = 0 and every G row ✅, and the stop rule ends the run with DELIVER (report-only); gate.md), and `NA:` listing the only keys a reviewer may mark n/a (e.g. map_dataviz for a site without maps). Fix these before the first gate.
 {rubric}
 NA: 
 

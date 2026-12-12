@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Run/steer a bounded Codex worker; retain attempt reports and audits/workers.csv usage.
+"""Run/steer a bounded Codex or Gemini (Antigravity CLI) worker; retain attempt reports and audits/workers.csv usage.
 Run requires --class; gate also requires --sha and reviews a detached worktree with full access,
 scratch-only writes and a GPT-only model chain. Read-only workers return full reports for parent delivery.
 Use run -h or steer -h for options; references/codex-workers.md owns the launch/report protocol.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime as dt
 import json
 import os
 import re
@@ -43,6 +44,12 @@ def backend_args(backend: str) -> list[str]:
         raise SystemExit("MARATHON_API_BASE_URL must be an HTTP(S) base URL without credentials, query or fragment")
     provider = '{name="marathon-api",base_url=' + json.dumps(url) + ',wire_api="responses",env_key="MARATHON_API_KEY"}'
     return ["-c", "model_provider=marathon_api", "-c", "model_providers.marathon_api=" + provider]
+
+
+def provider(backend: str) -> str:
+    """Codex's model provider for a backend. A thread cannot be resumed under another provider, so crossing one
+    needs a new thread."""
+    return "marathon_api" if BACKENDS.get(backend, ("",))[0] else "openai"
 
 
 def backend_order(d: Path, start: str | None = None) -> list[str]:
@@ -129,30 +136,66 @@ CAPACITY_ERRORS = re.compile(r"at capacity|overloaded|try a different model|rate
 # Errors that mean this backend's money or plan allowance is spent: move the same thread to the next backend.
 QUOTA_ERRORS = re.compile(r"usage limit|quota|insufficient[_ ]?(?:balance|credits?|funds)|billing|payment required|\b402\b|"
                           r"credit balance|spend(?:ing)? limit", re.I)
+# The backend does not offer this model: a new release reaches the subscription and each relay on different days.
+# attempt() then runs the role's previous id once on the same backend (marathon.previous_model, from roles.json).
+MODEL_UNAVAILABLE = re.compile(r"model\b[^\n]{0,300}?(?:is not supported|does not exist)|is not available for this group|"
+                               r"not supported by any configured account|model_not_found", re.I)
 AUTO_RESUMES = 2
 RESUME_MESSAGE = ("The previous attempt stopped on a model capacity, quota or server error, not on your work. Continue the task "
                   "from where it stopped: check what is already in the tree, do not redo finished steps.")
+NEW_THREAD_NOTE = ("Note from the marathon lead: a previous attempt at this task stopped on {why} on the {old} backend, not on "
+                   "your work, and its thread cannot move to this backend. Partial work may be in the tree and in .tmp/{wid}/; "
+                   "check it and continue, do not redo finished steps.\n\n")
+
+
+def new_thread_prompt(why: str, old: str, wid: str, brief: str) -> str:
+    return NEW_THREAD_NOTE.format(why=why, old=old, wid=wid) + brief if brief else ""
 FOOTER = """
 
 ---
 Worker rules (from the marathon lead):
-- The project folder is {project}. Work there: it overrides any rule in AGENTS.md about where workspaces or repos
+- The project folder is {project}. Work there: it overrides any rule in AGENTS.md or GEMINI.md about where workspaces or repos
   live, so do not create or use another folder. Relative paths in this brief are relative to it.
 - Read docs/WORKER-RULES.md first if the project has one; it wins over anything here except this footer.
-- Do not start an independent review of your own work (not the independent-review skill, no Claude or sub-agent
+- Do not start an independent review of your own work (no Claude or sub-agent
   reviewers): the marathon gate reviews it. Run the brief's tests and checks instead.
 - Keep your context small: find text with rg and read files by line range, not whole files over ~200 lines; send long
   command output to a file and read only the part you need.
 - Web: a few queries or pages per call; save long source text to files (curl or a script) and keep only what you cite.
+- Heavy commands (renders, speech recognition, big batches): estimate count x time each before a batch of similar
+  commands, run one heavy job at a time, and never start a second copy of a running one.
 {report_rules}
 - {permissions}, and do not change files outside the ones the brief gives you.
 """
 
 
-def footer(d: Path, rd: Path, wid: str, cls: str, read_only: bool = False) -> str:
+# Habits a Gemini worker needs spelled out (first measured run, 2026-12-11: complete work was filed as FAILED because
+# progress sentences came before the status word; 52-86 file reads a task with the same images opened again and again).
+GEMINI_RULES = """- Gemini worker habits:
+  - Final reply: its first line is the status word alone, with nothing before it. Send no progress messages on the
+    way and do not narrate what you are about to do: everything you say before the status word is cut off.
+  - Skills: when the brief names a skill, read this agent's own copy, {skills}/<name>/SKILL.md; a path under
+    .claude/skills or .codex/skills in a brief means the same skill.
+  - Search before you open: find the place with grep_search, then read only that range. Do not read a file or an
+    image a second time unless it changed; take what you need from the first read.
+{output}  - Run independent tool calls together in one step.
+  - Do not restate the brief or these rules in messages or reports.
+"""
+
+
+# A worker may stop and ask the lead instead of guessing (the user's go-ahead, 2026-12-13): 8% of 957 past reports
+# guessed or flagged a question, and a wrong guess costs a whole re-run (median 25 min). The lead answers with steer.
+ASKING_RULE = ("- Ask the lead only when two requirements in the brief or the project files conflict, or a choice they leave "
+               "open would waste much of the work if it went the wrong way. Finish the parts the answer does not affect "
+               "first, then end with the status word ASKING: up to three numbered questions, each with its options and "
+               "the one you recommend, and a line on what is already done. The lead answers in this same thread and you "
+               "continue from there. Anything smaller: decide, write the assumption in the report and finish.\n")
+
+
+def footer(d: Path, rd: Path, wid: str, cls: str, read_only: bool = False, agent: str = "codex") -> str:
     if cls == "gate" or read_only:
         report = ("- Return the full report in your final message, without a length cap, starting with DONE, PARTIAL or "
-                  "FAILED; the parent saves it. Do not edit project files.")
+                  "FAILED" + ("" if cls == "gate" else " (or ASKING, below)") + "; the parent saves it. Do not edit project files.")
         if cls == "gate":
             report += (f" Review this folder only: {rd}. You may run tests and checks; write only under {rd / '.scratch'}/.\n"
                        "- Return the complete review. End with exactly the REVIEWER/ARTIFACT/SCORES/VERDICT lines from gate.md:\n"
@@ -164,11 +207,17 @@ def footer(d: Path, rd: Path, wid: str, cls: str, read_only: bool = False) -> st
         words = m.run_value(m.read_state(d)[0], "summary_words") or 300
         report = (f"- Write the full report (DONE / PARTIAL per item, files changed, measured numbers, open issues, "
                   f"exact patches for files you do not own) to .tmp/reports/{wid}.full.md.\n"
-                  f"- Your final message is at most {words} words and starts with one status word: DONE, PARTIAL or FAILED.")
+                  f"- Your final message is at most {words} words and starts with one status word: DONE, PARTIAL, FAILED or ASKING.")
         report += (f"\n- Keep scratch files under .tmp/{wid}/; do not delete it yourself "
                    "(the harness removes it after DONE/FAILED). Keep cited evidence in audits/ or .tmp/reports/. Do not report cleanup as unfinished work.")
+    if cls != "gate":
+        report += "\n" + ASKING_RULE.rstrip("\n")
     permissions = ("Do only the deploy / publish / live operations the brief explicitly authorises (named target and "
                    "operation); never commit or push" if cls == "ops" else "Do not commit, push, publish or deploy")
+    if agent == "agy":
+        output = "" if cls == "gate" or read_only else (
+            f"  - Send command output over 40 lines to a file under .tmp/{wid}/ and read only the part you need.\n")
+        report = GEMINI_RULES.format(skills=(Path.home() / ".gemini" / "config" / "skills").as_posix(), output=output) + report
     return FOOTER.format(project=rd, report_rules=report, permissions=permissions)
 
 
@@ -188,23 +237,57 @@ def output_path(d: Path, value: str | None) -> Path | None:
 
 def codex_version(exe: Path) -> tuple[int, ...]:
     try:
-        out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL).stdout
+        out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW).stdout
     except (OSError, subprocess.SubprocessError):
         return ()
     return tuple(int(n) for n in re.findall(r"\d+", out)[:3])
 
 
+def store_codex_exes() -> list[Path]:
+    """The Store app bundles its own, often newer CLI; only it may list the newest models. WindowsApps cannot be listed, so ask Appx."""
+    try:
+        loc = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-AppxPackage OpenAI.Codex).InstallLocation"], capture_output=True,
+                             text=True, timeout=20, stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW).stdout.strip().splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [p for p in (Path(x.strip()) / "app" / "resources" / "codex.exe" for x in loc if x.strip()) if p.exists()]
+
+
+def exe_mtime(exe: Path) -> float:
+    try:
+        return exe.stat().st_mtime
+    except OSError:   # a Store alias on PATH can refuse stat
+        return 0.0
+
+
+def path_codex() -> Path | None:
+    """`codex` on PATH. On Windows an npm shim (codex.cmd -> node -> codex.exe) is followed to the binary it wraps, so
+    the arguments do not pass through cmd.exe and the worker's process tree stays codex's own."""
+    found = shutil.which("codex")
+    if not found:
+        return None
+    shim = Path(found)
+    if os.name == "nt" and shim.suffix.lower() in (".cmd", ".bat"):
+        wrapped = sorted(shim.parent.glob("node_modules/@openai/codex/node_modules/@openai/codex-*/vendor/*/bin/codex.exe"))
+        if wrapped:
+            return wrapped[0]
+    return shim
+
+
 def codex_exe() -> str:
+    """The highest-version Codex CLI among the desktop bins, the Store app's bundled copy and `codex` on PATH: any of
+    the three can be the only one new enough to list the newest models. Same version: the newer file."""
     if os.environ.get("CODEX_WORKER_EXE"):   # tests
         return os.environ["CODEX_WORKER_EXE"]
     exes = []
     if os.name == "nt":
-        exes = list(Path(os.environ.get("LOCALAPPDATA", "")).glob("OpenAI/Codex/bin/*/codex.exe"))
+        exes = list(Path(os.environ.get("LOCALAPPDATA", "")).glob("OpenAI/Codex/bin/*/codex.exe")) + store_codex_exes()
     elif sys.platform == "darwin":
         exes = [p for root in (Path("/Applications/Codex.app/Contents/Resources"), Path.home() / "Applications/Codex.app/Contents/Resources") for p in root.glob("**/codex") if p.is_file() and os.access(p, os.X_OK)]
+    exes += [p for p in [path_codex()] if p]
     if len(exes) > 1:   # an update can leave an older, incomplete build with a newer timestamp
-        return str(max(exes, key=lambda x: (codex_version(x), x.stat().st_mtime)))
-    return str(exes[0]) if exes else shutil.which("codex") or "codex"
+        return str(max(exes, key=lambda x: (codex_version(x), exe_mtime(x))))
+    return str(exes[0]) if exes else "codex"
 
 
 def real_path(p: Path) -> Path:
@@ -215,7 +298,7 @@ def real_path(p: Path) -> Path:
     if not drive:
         return p
     try:
-        out = subprocess.run(["subst"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL).stdout
+        out = subprocess.run(["subst"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW).stdout
     except (OSError, subprocess.TimeoutExpired):
         return p
     for line in out.splitlines():
@@ -284,7 +367,7 @@ def rollout_usage(thread: str) -> dict | None:
 def kill_tree(p, err=None) -> None:
     try:
         if os.name == "nt":
-            r = subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            r = subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=30, stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW)
             if r.returncode and err:
                 err.write(f"taskkill exit {r.returncode}: {r.stderr.decode('utf-8', 'replace')[-500:]}\n")
         elif hasattr(os, "killpg"):
@@ -309,7 +392,7 @@ def run_codex(cmd: list[str], cwd: Path, prompt: str, events: Path, err: Path, m
     with events.open("w", encoding="utf-8") as fo, err.open("w", encoding="utf-8") as fe:
         try:
             p = subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.PIPE, stdout=fo, stderr=fe, text=True,
-                                 encoding="utf-8", env=env, start_new_session=os.name != "nt")
+                                 encoding="utf-8", env=env, start_new_session=os.name != "nt", creationflags=m.NO_WINDOW)
 
             def send() -> None:
                 try:
@@ -407,7 +490,10 @@ def cleanup_scratch(d: Path, wid: str) -> str:
             for parent, dirs, files in os.walk(target, onerror=walk_error):
                 if any(reparse(Path(parent) / name) for name in dirs + files):
                     return f"scratch cleanup refused (nested symlink/junction/reparse point): {target}"
-            shutil.rmtree(resolved, onexc=writable)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(resolved, onexc=writable)
+            else:  # 3.10 and 3.11: onerror passes (func, path, exc_info)
+                shutil.rmtree(resolved, onerror=lambda f, p, e: writable(f, p, e[1]))
             return ""
         except FileNotFoundError:
             if not os.path.lexists(target):
@@ -420,7 +506,8 @@ def cleanup_scratch(d: Path, wid: str) -> str:
 
 
 def git(d: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=d, check=True, capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL).stdout.strip()
+    # worktree add checks out the whole tree: a multi-GB repo on a loaded PC can take minutes (2026-11-29)
+    return subprocess.run(["git", *args], cwd=d, check=True, capture_output=True, text=True, timeout=600 if args[:1] == ("worktree",) else 60, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW).stdout.strip()
 
 
 def remove_snapshot(d: Path, rd: Path) -> None:
@@ -457,12 +544,40 @@ def finalize(d: Path, a, status: str) -> None:
     m.upsert_worker(d, a.id, {"status": status, "ended": time.strftime("%Y-%m-%dT%H:%M")})
 
 
+STATUS_ALONE = re.compile(r"(?m)^[ \t]*(?:[-+*>#]+[ \t]+|\d+[.)][ \t]+)?[*_`]*(DONE|PARTIAL|FAILED|ASKING)[*_`]*[ \t]*[.:!]?[ \t]*\r?$")
+STATUS_START = re.compile(r"(?m)^[ \t]*(?:[-+*>#]+[ \t]+|\d+[.)][ \t]+)?[*_`]*(DONE|PARTIAL|FAILED|ASKING)\b")
+
+
+def status_split(text: str) -> tuple[str, str]:
+    """(status word, the report from its status line on). A report that opens with the word is taken whole. Otherwise
+    a worker narrated before reporting (progress sentences, then DONE on its own line): the status is the last line
+    holding only the word, else the last line that starts with it (capitals only, so prose like "Failed to" is not
+    one), and the report starts there. No such line: ("", text)."""
+    # Any case for the three result words ("Done: x"); ASKING only in capitals, so prose like "Asking the user..." is not one.
+    mm = re.match(r"[\s*#_`>]*((?i:DONE|PARTIAL|FAILED)|ASKING)\b", text)
+    if mm:
+        return mm.group(1).lower(), text
+    found = list(STATUS_ALONE.finditer(text)) or list(STATUS_START.finditer(text))
+    if not found:
+        return "", text
+    return found[-1].group(1).lower(), text[found[-1].start():].lstrip()
+
+
 def status_word(summary: Path) -> str:
     try:
-        mm = re.match(r"[\s*#_`>]*(DONE|PARTIAL|FAILED)\b", summary.read_text(encoding="utf-8", errors="replace"), re.I)
+        return status_split(summary.read_text(encoding="utf-8", errors="replace"))[0]
     except OSError:
         return ""
-    return mm.group(1).lower() if mm else ""
+
+
+def deliver(summary: Path, target: Path) -> None:
+    """Copy a report from its status line on; the attempt file keeps the worker's whole final message."""
+    text = summary.read_text(encoding="utf-8", errors="replace")
+    report = status_split(text)[1]
+    if report == text:
+        shutil.copyfile(summary, target)
+    else:
+        target.write_text(report, encoding="utf-8")
 
 
 def disabled_mcp_servers() -> list[str]:
@@ -476,11 +591,505 @@ def base_cmd(model: str, effort: str, read_only: bool, summary: Path) -> list[st
             *[arg for server in disabled_mcp_servers() for arg in ("-c", f"mcp_servers.{server}.enabled=false")]]
 
 
-def attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_thread: str = "") -> dict:
+# ---- Gemini workers: Gemini 4 Neon through the Antigravity CLI (agy) on this computer ----
+# One account: this computer's own agy sign-in.
+AGY_ACCOUNTS = ("agy-local",)
+AGY_TOKEN = "jetski-standalone-oauth-token"   # where agy on Windows keeps its sign-in, under ~/.gemini
+AGY_SHADOW = Path.home() / ".agy-profiles"
+AGY_SKIP_HOME = {".gemini", ".agy-profiles"}
+AGY_SKIP_GEMINI = {"antigravity-cli", "antigravity", AGY_TOKEN}
+AGY_QUOTA = re.compile(r"exhausted|quota|usage limit|rate.?limit|resource.?exhausted|\b429\b|insufficient", re.I)
+AGY_READ_ONLY = json.dumps({"permissions": {"deny": ["write_file(*)"]}})
+# Google rejects a whole request when one declared tool has a schema it does not accept (an array without `items`):
+# every attempt then dies before any tool runs, on any account. Seen 2026-12-11 from one MCP server.
+AGY_SCHEMA = re.compile(r"function_declarations\[\d+\]\.parameters\.properties\[([^\]]+)\]")
+
+
+def agy_exe() -> str:
+    if os.environ.get("AGY_WORKER_EXE"):   # tests
+        return os.environ["AGY_WORKER_EXE"]
+    local = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
+    return shutil.which("agy") or (str(local) if local.exists() else "agy")
+
+
+def agy_accounts() -> list[str]:
+    """MARATHON_AGY_ACCOUNTS (comma list) changes the order for one launch."""
+    names = [n.strip() for n in os.environ.get("MARATHON_AGY_ACCOUNTS", ",".join(AGY_ACCOUNTS)).split(",") if n.strip()]
+    return [n for n in names if n in AGY_ACCOUNTS] or list(AGY_ACCOUNTS)
+
+
+def agy_home(account: str) -> Path:
+    return Path.home() if account == "agy-local" else AGY_SHADOW / account.removeprefix("agy-")
+
+
+def agy_token(account: str) -> Path:
+    return agy_home(account) / ".gemini" / AGY_TOKEN
+
+
+def _agy_link(src: Path, dst: Path) -> None:
+    """A directory becomes a junction, a file a hard link (no symlink privilege needed); a stale hard link is renewed."""
+    try:
+        if src.is_dir():
+            if not os.path.lexists(dst):
+                if os.name == "nt":
+                    subprocess.run(["cmd", "/c", "mklink", "/J", str(dst), str(src)], capture_output=True, timeout=30,
+                                   stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW)
+                else:
+                    os.symlink(src, dst, target_is_directory=True)
+        elif src.is_file():
+            if os.path.lexists(dst) and not dst.samefile(src):
+                dst.unlink()
+            if not os.path.lexists(dst):
+                os.link(src, dst)
+    except (OSError, subprocess.SubprocessError):
+        pass   # one missing link (a locked file, another volume) does not stop the worker
+
+
+def agy_shadow(account: str, refresh: bool = False) -> Path:
+    """Build or renew the shadow home of a borrowed account: every entry of the real home linked in, except .gemini,
+    which holds this account's own sign-in and agy state plus links to the owner's GEMINI.md and config."""
+    home = agy_home(account)
+    if account == "agy-local":
+        return home
+    gem = home / ".gemini"
+    gem.mkdir(parents=True, exist_ok=True)
+    real = Path.home()
+    for src in real.iterdir():
+        if src.name not in AGY_SKIP_HOME and not src.name.lower().startswith("ntuser"):
+            _agy_link(src, home / src.name)
+    if (real / ".gemini").is_dir():
+        for src in (real / ".gemini").iterdir():
+            if src.name not in AGY_SKIP_GEMINI:
+                _agy_link(src, gem / src.name)
+    token = gem / AGY_TOKEN
+    if not token.exists():
+        raise RuntimeError(f"{account}: no sign-in for this account on this computer")
+    return home
+
+
+def agy_mcp_config() -> dict:
+    """The user's MCP servers for agy (~/.gemini/config/mcp_config.json), {} when there are none."""
+    try:
+        servers = json.loads((Path.home() / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8-sig")).get("mcpServers")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return servers if isinstance(servers, dict) else {}
+
+
+def agy_mcp(value: str | None) -> list[str] | None:
+    """--mcp (or MARATHON_AGY_MCP) as a list: [] = no MCP servers (the default), names = keep those, None = all
+    of them, in the account's own home as before this switch existed. An unknown name stops the launch."""
+    value = (value if value is not None else os.environ.get("MARATHON_AGY_MCP", "")).strip()
+    if value.lower() in ("", "off", "none"):
+        return []
+    if value.lower() in ("all", "on"):
+        return None
+    names = sorted({n.strip() for n in value.split(",") if n.strip()})
+    known = agy_mcp_config()
+    if unknown := [n for n in names if n not in known or not re.fullmatch(r"[\w.-]+", n)]:
+        raise SystemExit(f"--mcp: no MCP server named {', '.join(unknown)} in ~/.gemini/config/mcp_config.json "
+                         f"(configured: {', '.join(sorted(known)) or 'none'})")
+    return names
+
+
+def agy_mcp_label(mcp: list[str] | None) -> str:
+    return "all" if mcp is None else ",".join(mcp) or "off"
+
+
+def agy_view(account: str, mcp: list[str]) -> Path:
+    """agy has no per-session switch for MCP servers: it loads every server in ~/.gemini/config/mcp_config.json, and
+    each launch starts them and signs in to the remote ones. A view is a home folder that differs from the account's
+    own only in that file (the kept servers, or none): everything else links back, so the sign-in, conversations,
+    rules and skills are the account's. One view per account and server set, so parallel workers never rewrite it."""
+    state = agy_shadow(account)   # the account's own home: the real one, or the borrowed account's shadow
+    real = Path.home()
+    view = AGY_SHADOW / (account.removeprefix("agy-") + "-mcp-" + ("+".join(mcp) or "off"))
+    cfg = view / ".gemini" / "config"
+    if not (state / ".gemini").is_dir():
+        raise OSError(f"{account} has no agy home at {state / '.gemini'}")
+    cfg.mkdir(parents=True, exist_ok=True)
+    for name in ("antigravity-cli", "antigravity"):   # agy's state must exist in the account's home, never in the view
+        (state / ".gemini" / name).mkdir(exist_ok=True)
+    for src in real.iterdir():
+        if src.name not in AGY_SKIP_HOME and not src.name.lower().startswith("ntuser"):
+            _agy_link(src, view / src.name)
+    for src in (state / ".gemini").iterdir():
+        if src.name != "config":
+            _agy_link(src, view / ".gemini" / src.name)
+    if (real / ".gemini" / "config").is_dir():
+        for src in (real / ".gemini" / "config").iterdir():
+            if src.name != "mcp_config.json":
+                _agy_link(src, cfg / src.name)
+    if not (view / ".gemini" / "antigravity-cli").is_dir():
+        raise OSError(f"could not link agy's state into {view}")
+    servers = agy_mcp_config()
+    text = json.dumps({"mcpServers": {n: servers[n] for n in mcp if n in servers}}, indent=2, ensure_ascii=False)
+    target = cfg / "mcp_config.json"
+    try:
+        same = target.read_text(encoding="utf-8") == text
+    except OSError:
+        same = False
+    if not same:
+        tmp = cfg / f"mcp_config.{os.getpid()}.tmp"
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
+    return view
+
+
+def agy_env(account: str, mcp: list[str] | None = None) -> dict:
+    """The environment agy runs in. mcp=None: the account's own home with every MCP server (the real home, or the
+    borrowed account's shadow); a list: a view of it with only those servers."""
+    env = dict(os.environ)
+    home = agy_shadow(account) if mcp is None else agy_view(account, mcp)
+    if home != Path.home():
+        # agy finds ~/.gemini through the home folder; tools see links to the real one
+        env["USERPROFILE"] = env["HOME"] = str(home)
+    return env
+
+
+def agy_login_status() -> str:
+    """This PC's own sign-in as agy reports it: newer agy builds keep the sign-in outside ~/.gemini, so a missing
+    token file does not mean signed out. Returns the account (or "signed in"), "" when signed out or agy is missing."""
+    try:
+        r = subprocess.run([agy_exe(), "login", "--status"], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if r.returncode != 0:
+        return ""
+    mm = re.search(r"[\w.+-]+@[\w.-]+", r.stdout or "")
+    return mm.group(0) if mm else "signed in"
+
+
+def agy_account_email(account: str) -> str:
+    try:
+        return json.loads(agy_token(account).read_text(encoding="utf-8")).get("id_token_email") or "signed in"
+    except (OSError, ValueError, AttributeError):
+        return agy_login_status() if account == "agy-local" and not os.environ.get("AGY_WORKER_EXE") else ""
+
+
+# ---- workers=auto: which subscription a task should spend (2026-12-12) ----
+# The GPT worker (AUTO_PAIR[1]) and Neon each run on a subscription whose weekly allowance is lost at its reset. A task goes to the one that
+# would lose more: the % of the week still unused, divided by the days until the reset.
+PICK_ENV = "MARATHON_WORKERS_AUTO"          # astra-medium | neon: fixes the pick for one launch (a batch that must read alike, tests)
+PICK_KEEP_S = 600                           # a wave launched together asks once and stays on one model
+PICK_MIN_WEEK, PICK_MIN_FIVE = 5.0, 10.0    # below these a subscription is about to run out: use the other one
+
+
+def _window(left: float, reset: float | None, span_days: float) -> dict:
+    if reset is not None and reset <= time.time():   # the window rolled over after this was read
+        left, reset = 100.0, None
+    days = (reset - time.time()) / 86400 if reset else span_days   # an unopened window starts at the next use
+    return {"left": max(0.0, min(100.0, left)), "reset": reset, "days": days}
+
+
+def quota_neon() -> dict | None:
+    """The first Gemini account's allowance from `agy usage`: {"week": window, "five": window, "who": account}."""
+    account = agy_accounts()[0]
+    try:
+        env = dict(os.environ) if account == "agy-local" else agy_env(account)
+        r = subprocess.run([agy_exe(), "usage"], capture_output=True, text=True, timeout=30, env=env,
+                           stdin=subprocess.DEVNULL, creationflags=m.NO_WINDOW)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+    out: dict = {"who": account}
+    for line in (r.stdout or "").splitlines() if r.returncode == 0 else []:
+        cells = [c.strip() for c in re.split(r"\t|\s{2,}", line.strip())]
+        mm = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", cells[2]) if len(cells) >= 3 else None
+        if not mm or "gemini" not in cells[0].lower():
+            continue
+        key = "week" if "week" in cells[1].lower() else "five" if re.search(r"five|\b5\b", cells[1].lower()) else ""
+        reset = None
+        try:
+            reset = dt.datetime.fromisoformat(cells[3].replace("Z", "+00:00")).timestamp() if len(cells) > 3 and cells[3] else None
+        except ValueError:
+            pass
+        if key:
+            out[key] = _window(float(mm[1]), reset, 7 if key == "week" else 5 / 24)
+    return out if "week" in out else None
+
+
+def _find_key(node, key: str):
+    if isinstance(node, dict):
+        if isinstance(node.get(key), dict):
+            return node[key]
+        node = list(node.values())
+    for child in node if isinstance(node, list) else []:
+        if (hit := _find_key(child, key)) is not None:
+            return hit
+    return None
+
+
+def quota_sol(d: Path) -> dict | None:
+    """The ChatGPT subscription's allowance as Codex last reported it (the newest session log that carries one):
+    {"week": window, "five": window, "age_h"}. None when Sol does not start on the subscription in this project
+    (an API backend has no weekly allowance to lose) or no recent log has the numbers."""
+    if backend_order(d)[0] != "subscription":
+        return None
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        days = sorted((x for x in home.glob("sessions/*/*/*") if x.is_dir()), reverse=True)[:4]
+        files = sorted((f for day in days for f in day.glob("rollout-*.jsonl")), key=lambda f: f.stat().st_mtime, reverse=True)[:20]
+    except OSError:
+        return None
+    for f in files:
+        try:
+            with f.open("rb") as fh:
+                fh.seek(max(0, f.stat().st_size - 400_000))
+                tail = fh.read().decode("utf-8", errors="replace")
+            seen = f.stat().st_mtime
+        except OSError:
+            continue
+        for line in reversed(tail.splitlines()):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                rl = _find_key(json.loads(line), "rate_limits")
+            except ValueError:
+                continue
+            if not rl or not rl.get("plan_type"):   # an API-key run reports no plan
+                continue
+            out: dict = {"age_h": max(0.0, (time.time() - seen) / 3600)}
+            for w in (rl.get("primary"), rl.get("secondary")):
+                if not isinstance(w, dict) or w.get("used_percent") is None:
+                    continue
+                span = float(w.get("window_minutes") or 0) / 1440
+                reset = w.get("resets_at") or (seen + float(w["resets_in_seconds"]) if w.get("resets_in_seconds") else None)
+                key = "week" if span >= 6 else "five" if span and span <= 0.5 else ""
+                if key:
+                    out[key] = _window(100 - float(w["used_percent"]), float(reset) if reset else None, span)
+            if "week" in out:
+                return out
+    return None
+
+
+def _waste(q: dict) -> float:
+    """% of the weekly allowance lost per remaining day if nothing more is used."""
+    return q["week"]["left"] / max(q["week"]["days"], 0.5)
+
+
+def _usable(q: dict) -> bool:
+    return q["week"]["left"] >= PICK_MIN_WEEK and ("five" not in q or q["five"]["left"] >= PICK_MIN_FIVE)
+
+
+def quota_text(label: str, q: dict | None, unknown: str = "not readable") -> str:
+    if not q:
+        return f"{label}: {unknown}"
+    w = q["week"]
+    return (f"{label}: {w['left']:.0f}% of the week left, " + (f"resets in {w['days']:.1f} d" if w["reset"] else "week not started")
+            + f" ({_waste(q):.0f}%/day)"
+            + (f", 5-hour window {q['five']['left']:.0f}% left" if "five" in q and q["five"]["left"] < 50 else "")
+            + (f", read {q['age_h']:.0f} h ago" if q.get("age_h", 0) >= 1 else ""))
+
+
+def auto_pick(d: Path, fresh: bool = False) -> tuple[str, str]:
+    """The GPT worker (AUTO_PAIR[1]) or Neon for one task of a workers=auto project, and the reason in one line."""
+    pinned = os.environ.get(PICK_ENV, "").strip().lower()
+    if pinned in m.AUTO_PAIR:
+        return pinned, f"{PICK_ENV}={pinned}"
+    cache = d / ".tmp" / "worker-pick.json"
+    if not fresh:
+        try:
+            kept = json.loads(cache.read_text(encoding="utf-8"))
+            if 0 <= time.time() - kept["at"] < PICK_KEEP_S and kept["pick"] in m.AUTO_PAIR:
+                return kept["pick"], kept["why"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    neon, sol = quota_neon(), quota_sol(d)
+    first = backend_order(d)[0]
+    pick = "neon" if neon and _usable(neon) and (not sol or not _usable(sol) or _waste(neon) >= _waste(sol)) else m.AUTO_PAIR[1]
+    why = (quota_text("Google", neon) + " · "
+           + quota_text("ChatGPT", sol, "not readable" if first == "subscription" else f"GPT starts on {first} here, nothing to lose"))
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"at": time.time(), "pick": pick, "why": why}), encoding="utf-8")
+    except OSError:
+        pass
+    return pick, why
+
+
+def agy_cmd(model: str, effort: str, minutes: float, read_only: bool, conversation: str = "") -> list[str]:
+    # agy ends its own turn 30 s before the harness would kill it, so the result line (usage, partial answer) is written
+    cmd = [agy_exe(), "--model", model, "--effort", effort or "high", "--input-format", "stream-json",
+           "--output-format", "stream-json", "--dangerously-skip-permissions",
+           "--print-timeout", f"{max(60, int(minutes * 60) - 30)}s"]
+    if conversation:
+        cmd += ["--conversation", conversation]
+    if read_only:
+        cmd += ["--settings", AGY_READ_ONLY]
+    return cmd + ["-p="]
+
+
+def parse_agy(path: Path) -> dict:
+    out = {"thread": "", "input": 0, "cached": 0, "output": 0, "errors": [], "turns": 0, "tools": 0, "completed": False,
+           "status": "", "response": "", "finished": "", "requests": 0, "peak": 0}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    steps = {"input": 0, "cached": 0, "output": 0}
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        kind = ev.get("event")
+        body = ev.get(kind) if isinstance(ev.get(kind), dict) else {}
+        out["thread"] = out["thread"] or body.get("conversation_id", "")
+        if kind == "step_update" and body.get("state") == "DONE":
+            if body.get("step_type") == "tool":
+                out["tools"] += 1
+            u = body.get("usage") or {}
+            if u.get("total_tokens"):   # one model request: the whole conversation so far goes in again
+                out["requests"] += 1
+                out["peak"] = max(out["peak"], int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0))
+            steps["input"] += int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0)
+            steps["cached"] += int(u.get("cache_read_tokens") or 0)
+            steps["output"] += int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)
+        elif kind == "result":
+            out["turns"] = int(body.get("num_turns") or 0)
+            out["status"], out["response"] = body.get("status", ""), body.get("response") or ""
+            out["finished"] = body.get("finished_reason", "")
+            out["completed"] = out["status"] == "SUCCESS" and not out["finished"]
+            u = body.get("usage") or {}
+            if u.get("total_tokens"):
+                steps = {"input": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
+                         "cached": int(u.get("cache_read_tokens") or 0),
+                         "output": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}
+            if body.get("error"):
+                out["errors"].append(str(body["error"]))
+    out.update(steps)
+    return out
+
+
+def agy_why(r: dict) -> str:
+    """A few words on why an attempt did not run on its account, for the final line."""
+    if r.get("schema"):
+        return "MCP tool schema rejected"
+    err = " ".join((r.get("err") or "").split())
+    if "not signed in" in err:
+        return "not signed in"
+    if r.get("quota"):
+        return "quota used up"
+    return err[:60] or "no completed attempt"
+
+
+def _agy_attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, account: str, conversation: str = "",
+                 mcp: list[str] | None = None) -> dict:
+    _, model, effort = m.resolve_model(name)
+    rep = d / ".tmp" / "reports"
+    rep.mkdir(parents=True, exist_ok=True)
+    numbers = [int(mm.group(1)) for p in rep.iterdir()
+               if (mm := re.fullmatch(re.escape(wid) + r"\.a(\d+)\.(?:md|events\.jsonl|err\.txt)", p.name, re.I if os.name == "nt" else 0))]
+    n = max(numbers, default=0) + 1
+    summary, events, err = (rep / f"{wid}.a{n}{ext}" for ext in (".md", ".events.jsonl", ".err.txt"))
+    summary.touch(exist_ok=False)
+    code, minutes, view_note = -1, 0.0, ""
+    try:
+        try:
+            env = agy_env(account, mcp)
+        except OSError as e:   # no view on this PC (links refused): run in the account's own home, MCP servers on
+            if mcp is None:
+                raise
+            view_note = f"MCP servers left on (no home view: {type(e).__name__}: {e})"
+            env, mcp = agy_env(account), None
+        if not agy_token(account).exists() and not agy_account_email(account):
+            raise RuntimeError(f"{account}: agy is not signed in on this PC (run agy once in a terminal and sign in)")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        err.write_text(str(e), encoding="utf-8")
+        events.write_text("", encoding="utf-8")
+    else:
+        text = prompt
+        if getattr(a, "image", None):
+            text += "\n\nImages for this task (open them with your file tools): " + ", ".join(a.image)
+        line = json.dumps({"event": "user", "message": {"role": "user", "content": text}}, ensure_ascii=False) + "\n"
+        code, minutes = run_codex(agy_cmd(model, effort, a.minutes, a.read_only, conversation), rd, line, events, err,
+                                  a.minutes, env=env)
+    ev = parse_agy(events)
+    summary.write_text(ev["response"], encoding="utf-8")
+    try:
+        err_text = err.read_text(encoding="utf-8", errors="replace")[-4000:]
+    except OSError:
+        err_text = ""
+    word = status_word(summary)
+    progress = ev["tools"] > 0
+    if code == 0 and ev["completed"] and word:
+        kind = word
+    elif code == 0 and ev["completed"]:
+        kind = "failed"
+    elif progress:
+        kind = "timeout-partial"
+    else:
+        kind = "infra"
+    if kind in ("done", "partial", "failed", "asking") and word:
+        try:
+            deliver(summary, rep / f"{wid}.md")
+            target = output_path(d, getattr(a, "out", None))
+            if target:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                deliver(summary, target)
+        except OSError as e:
+            kind = "failed"
+            ev["errors"].append(f"report delivery failed: {type(e).__name__}: {e}")
+    why = " ".join(ev["errors"]) + " " + err_text
+    message = (ev["errors"] or [err_text.strip()[-300:]])[-1]
+    schema = ", ".join(dict.fromkeys(AGY_SCHEMA.findall(why))) if kind == "infra" and "INVALID_ARGUMENT" in why else ""
+    if schema:   # say what it is: the account is fine, and another account would send the same tools
+        message = (f"a tool schema was rejected before any work (property {schema}: an array needs `items`); the account "
+                   "is not the cause." + (" It comes from an MCP server this run kept: fix that server's tool schema or "
+                                          "leave it out of --mcp." if mcp is None or mcp else ""))
+    return {"name": name, "backend": account, "model": model, "effort": effort, "code": code, "minutes": minutes, "word": word,
+            "kind": kind, "infra": kind == "infra", "ev": ev, "summary": summary, "attempt": n, "end": time.strftime("%Y-%m-%dT%H:%M"),
+            "err": "; ".join(filter(None, [message, view_note])), "capacity": False, "schema": schema, "mcp": mcp,
+            "quota": bool(AGY_QUOTA.search(why)) and not schema, "agent": "agy"}
+
+
+def agy_attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, conversation: str = "", account: str = "",
+                fresh_prompt: str = "") -> dict:
+    """Run one Gemini turn, moving to the next account when one fails before any work, or runs out of quota after
+    some (a new conversation there: conversations belong to one account; fresh_prompt carries the brief and a note)."""
     direct = (m.project_key(d), wid.casefold()) not in getattr(_HELD, "keys", set())
     with worker_lifetime(d, wid):
-        # A resumed thread starts on its recorded backend and, like a new launch, only moves forward in the order:
-        # Codex keeps the conversation locally, so a thread continues on another provider (verified 2026-11-09).
+        order = agy_accounts()
+        if account:
+            order = order[order.index(account):] if account in order else [account]
+        r, text, conv, left = None, prompt, conversation, []
+        mcp = getattr(a, "mcp_servers", [])
+        for i, acc in enumerate(order):
+            r = _agy_attempt(d, rd, wid, name, text, a, acc, conv, mcp)
+            if r["infra"] and r["schema"] and (mcp is None or mcp):
+                # The same tools would go to any account: try this one again without MCP servers instead of leaving it.
+                record(d, wid, a, r, add=True)
+                left.append(f"{acc} with MCP {agy_mcp_label(mcp)}: {agy_why(r)}, ran again with MCP off")
+                print(f"{wid} RETRY {name}@{acc}: {agy_why(r)}; running again with MCP off", flush=True)
+                mcp = []
+                r = _agy_attempt(d, rd, wid, name, text, a, acc, conv, mcp)
+                r["retried"] = True
+            r["prior"] = i > 0 or bool(r.get("retried"))
+            r["fresh"] = order[i - 1] if i and not conv else ""
+            r["left"] = list(left)
+            last = i == len(order) - 1
+            if last or not (r["infra"] or (r["quota"] and r["kind"] == "timeout-partial")):
+                break
+            record(d, wid, a, r, add=True)
+            left.append(f"left {acc}: {agy_why(r)}")
+            if conv or r["kind"] == "timeout-partial":   # the next account starts its own conversation
+                if not fresh_prompt:
+                    break
+                text = new_thread_prompt("quota" if r["quota"] else "an error", acc, wid, fresh_prompt)
+                conv = ""
+        if direct and r["kind"] in ("done", "failed"):
+            clean_worker(d, wid, a)
+        return r
+
+
+def attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_thread: str = "", fresh_prompt: str = "") -> dict:
+    """Run one turn, moving forward through the backend order while a backend fails before any work. A resumed thread
+    stays on backends of its own provider (two API backends of one provider share one); past that it continues as a new
+    thread with fresh_prompt (the brief plus a note), or stops if there is none. A backend that answers that it does
+    not offer the model gets one more try with the role's previous id before the order moves on."""
+    direct = (m.project_key(d), wid.casefold()) not in getattr(_HELD, "keys", set())
+    with worker_lifetime(d, wid):
         start = getattr(a, "recorded_backend", "subscription") if resume_thread else getattr(a, "backend", None)
         order = backend_order(d, start)
         available = [(backend, backend_key(backend)) for backend in order]
@@ -488,9 +1097,24 @@ def attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_threa
         if not available:
             available = [(order[-1], "")]
         for i, (backend, key) in enumerate(available):
-            result = _attempt(d, rd, wid, name, prompt, a, resume_thread, backend, key,
+            thread, text, fresh = resume_thread, prompt, ""
+            if resume_thread and provider(backend) != provider(start):
+                if not fresh_prompt and i > 0:
+                    break
+                if fresh_prompt:
+                    thread, text, fresh = "", fresh_prompt, start
+            result = _attempt(d, rd, wid, name, text, a, thread, backend, key,
                               unavailable=backend != "subscription" and not key)
-            result["prior"] = i > 0
+            older = m.previous_model(result["model"]) if result.get("no_model") else ""
+            if older:
+                print(f"{wid} MODEL {result['model']} is not offered on {backend}; trying {older} there", flush=True)
+                result.update(prior=i > 0, fresh=fresh)
+                record(d, wid, a, result, add=True)
+                missing = result["model"]
+                result = _attempt(d, rd, wid, name, text, a, thread, backend, key, model=older)
+                result["swapped"] = missing
+            result["prior"] = i > 0 or bool(older)
+            result["fresh"] = fresh
             if not result["infra"] or i == len(available) - 1:
                 break
             record(d, wid, a, result, add=True)
@@ -499,8 +1123,9 @@ def attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_threa
         return result
 
 
-def _attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_thread: str = "", backend: str = "subscription", key: str = "", unavailable: bool = False) -> dict:
-    agent, model, effort = m.resolve_model(name)
+def _attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_thread: str = "", backend: str = "subscription", key: str = "", unavailable: bool = False, model: str = "") -> dict:
+    agent, named, effort = m.resolve_model(name)
+    model = model or named   # an explicit id: the role's previous model, with the effort the name asked for
     rep = d / ".tmp" / "reports"
     rep.mkdir(parents=True, exist_ok=True)
     numbers = [int(mm.group(1)) for p in rep.iterdir()
@@ -561,11 +1186,11 @@ def _attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_thre
         kind = "failed"
     if success:
         try:
-            shutil.copyfile(summary, rep / f"{wid}.md")
+            deliver(summary, rep / f"{wid}.md")
             target = output_path(d, getattr(a, "out", None))
             if target:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                text = summary.read_text(encoding="utf-8", errors="replace")
+                text = status_split(summary.read_text(encoding="utf-8", errors="replace"))[1]
                 if gate:   # the parent knows which model ran: score matches labels by model name
                     alias = next((k for k, v in m.MODEL_ALIASES.items() if v[1] == model), model)
                     label = f"REVIEWER: {alias}-{effort}" if effort else f"REVIEWER: {alias}"
@@ -586,6 +1211,7 @@ def _attempt(d: Path, rd: Path, wid: str, name: str, prompt: str, a, resume_thre
     return {"name": name, "backend": backend, "model": model, "effort": effort, "code": code, "minutes": minutes, "word": word,
             "kind": kind, "infra": kind == "infra", "ev": ev, "summary": summary, "attempt": n, "end": time.strftime("%Y-%m-%dT%H:%M"),
             "err": (ev["errors"] or [err_text.strip()[-300:]])[-1],
+            "no_model": kind == "infra" and not unavailable and bool(MODEL_UNAVAILABLE.search(" ".join(ev["errors"]) + " " + err_text)),
             "capacity": kind == "timeout-partial" and code is not None and bool(CAPACITY_ERRORS.search(" ".join(ev["errors"]) + " " + err_text)),
             "quota": kind == "timeout-partial" and code is not None and bool(QUOTA_ERRORS.search(" ".join(ev["errors"]) + " " + err_text))}
 
@@ -595,19 +1221,67 @@ def record(d: Path, wid: str, a, r: dict, add: bool = False) -> None:
     plus = "+" if add or r.get("prior") else ""
     row = next((x for x in read_workers(d) if x.get("id") == wid), {})
     note = f"a{r['attempt']} {r['name']} ended {r['end']}: {r['kind']} ({r['backend']})"
+    if r.get("swapped"):
+        note += f"; model {r['swapped']} unavailable on {r['backend']}; ran {r['model']}"
+    if r.get("fresh"):
+        note += f"; new thread after {r['fresh']} stopped"
     if r["kind"] == "timeout-partial":
         note += "; partial work in tree; steer to continue"
+    if r["kind"] == "asking":
+        note += "; asks the lead: answer with steer"
     if r["err"]:
         note += f"; {r['err'][:300]}"
-    fields = {"backend": r["backend"], "agent": "codex", "model": r["model"], "effort": r["effort"], "status": "running",
+    fields = {"backend": r["backend"], "agent": r.get("agent", "codex"), "model": r["model"], "effort": r["effort"], "status": "running",
               "minutes": f"{plus}{r['minutes']:.1f}", "input": f"{plus}{ev['input']}", "cached": f"{plus}{ev['cached']}",
               "output": f"{plus}{ev['output']}", "report": str(r["summary"].relative_to(d)),
               "note": "; ".join(filter(None, [row.get("note"), note]))}
     if ev["thread"]:
         fields["thread"] = ev["thread"]
+    elif r.get("fresh"):   # no new thread yet: keep the backend that matches the recorded thread
+        del fields["backend"]
     if getattr(a, "cls", None):
         fields["class"] = a.cls
     m.upsert_worker(d, wid, fields)
+
+
+# A Codex worker's model runs in the cloud; on this PC it is a light client (well under 1 GB). So RAM blocks a new
+# worker only when free memory is short, not at a CPU load line, which guards jobs that really fill memory (renders,
+# Whisper, local models). The user's rule, 2026-12-07, after a wave waited ~4 h behind a local model holding 38-48 GB.
+CODEX_MIN_FREE_GB = float(os.environ.get("MARATHON_CODEX_MIN_FREE_GB", "8"))
+
+
+def ram_only_block(gpu, why: str) -> bool:
+    """True when RAM is the only reason in `why` and this PC still has CODEX_MIN_FREE_GB free."""
+    if "RAM" not in why or "CPU" in why:
+        return False
+    try:
+        used, total = gpu.ram_gb()
+    except Exception:
+        return False
+    return used is not None and bool(total) and total - used >= CODEX_MIN_FREE_GB
+
+
+def lower_priority() -> bool:
+    """This process, and every child it starts later, at below-normal CPU priority (BELOW_NORMAL on Windows, nice 10
+    on Unix). Never raises a process that already runs lower. A courtesy, never a failure."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.WinDLL("kernel32")
+            k.GetCurrentProcess.restype = wintypes.HANDLE
+            k.GetPriorityClass.argtypes = [wintypes.HANDLE]
+            k.GetPriorityClass.restype = wintypes.DWORD
+            k.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            h = k.GetCurrentProcess()
+            if k.GetPriorityClass(h) in (0x00004000, 0x00000040):
+                return True
+            return bool(k.SetPriorityClass(h, 0x00004000))
+        if os.getpriority(os.PRIO_PROCESS, 0) < 10:
+            os.setpriority(os.PRIO_PROCESS, 0, 10)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def wait_for_room(wid: str, limit_min: float = 10) -> None:
@@ -626,7 +1300,7 @@ def wait_for_room(wid: str, limit_min: float = 10) -> None:
             ok, why, _ = load_limits.check("cpu")
         except Exception:
             return
-        if ok:
+        if ok or ram_only_block(load_limits, why):
             return
         if time.time() - t0 >= limit_min * 60:
             print(f"{wid} starting after {limit_min:g} min over the load limits ({why})", flush=True)
@@ -637,16 +1311,22 @@ def wait_for_room(wid: str, limit_min: float = 10) -> None:
         time.sleep(15)
 
 
-def keep_going(d: Path, rd: Path, a, r: dict, name: str, chain: list[str], capacity: bool = True) -> tuple[dict, str]:
-    """After tools ran, continue the same thread instead of leaving a timeout for the lead to steer:
-    a quota error moves it to the next backend in the order with the same model; a capacity/server error resumes it
-    with the next Codex model in the chain (the same model after a pause) at most AUTO_RESUMES times."""
+def keep_going(d: Path, rd: Path, a, r: dict, name: str, chain: list[str], capacity: bool = True,
+               brief: str = "") -> tuple[dict, str]:
+    """After tools ran, continue instead of leaving a timeout for the lead to steer: a quota error moves the work to
+    the next backend in the order with the same model, resuming the thread when that backend has the same provider and
+    otherwise starting a new thread with `brief` (the full first prompt) and a note about the partial work; a
+    capacity/server error resumes the thread with the next Codex model in the chain (the same model after a pause) at
+    most AUTO_RESUMES times."""
     used, resumes = r["minutes"], 0
-    while r["ev"]["thread"]:
+    while r["ev"]["thread"] or r.get("quota"):
         hop = next_backend(d, r["backend"]) if r.get("quota") else None
+        fresh = bool(hop) and (not r["ev"]["thread"] or provider(hop) != provider(r["backend"]))
+        if hop and fresh and not brief:
+            break
         if hop:
             nxt, backend, why = name, hop, "QUOTA"
-        elif capacity and r.get("capacity") and resumes < AUTO_RESUMES:
+        elif capacity and r.get("capacity") and r["ev"]["thread"] and resumes < AUTO_RESUMES:
             resumes += 1
             later = [n for n in chain[chain.index(name) + 1:] if m.resolve_model(n)[0] == "codex"] if name in chain else []
             nxt, backend, why = (later[0] if later else name), r["backend"], "CAPACITY"
@@ -654,16 +1334,24 @@ def keep_going(d: Path, rd: Path, a, r: dict, name: str, chain: list[str], capac
                 time.sleep(float(os.environ.get("CODEX_WORKER_RESUME_WAIT", "60")))
         else:
             break
+        fresh_prompt = new_thread_prompt("quota" if why == "QUOTA" else "a model capacity error", r["backend"], a.id, brief)
         print(f"{a.id} {why} {name} ({r['backend']}): {' '.join(r['err'].split())[:120]} · "
-              f"resuming the thread with {nxt} on {backend}", flush=True)
-        a.recorded_backend, budget = backend, a.minutes
+              + (f"starting a new thread with {nxt} on {backend} (a {provider(r['backend'])} thread cannot move to "
+                 f"{provider(backend)})" if fresh else f"resuming the thread with {nxt} on {backend}"), flush=True)
+        a.recorded_backend, budget, launch = backend, a.minutes, getattr(a, "backend", None)
         a.minutes = max(10.0, budget - used)
         try:
-            r2 = attempt(d, rd, a.id, nxt, RESUME_MESSAGE + footer(d, rd, a.id, a.cls, a.read_only), a,
-                         resume_thread=r["ev"]["thread"])
+            if fresh:
+                a.backend = backend
+                r2 = attempt(d, rd, a.id, nxt, fresh_prompt, a)
+                r2["fresh"] = r["backend"]
+            else:
+                r2 = attempt(d, rd, a.id, nxt, RESUME_MESSAGE + footer(d, rd, a.id, a.cls, a.read_only), a,
+                             resume_thread=r["ev"]["thread"], fresh_prompt=fresh_prompt)
         finally:
-            a.minutes = budget
-        r2["ev"]["thread"] = r2["ev"]["thread"] or r["ev"]["thread"]
+            a.minutes, a.backend = budget, launch
+        if not r2.get("fresh"):
+            r2["ev"]["thread"] = r2["ev"]["thread"] or r["ev"]["thread"]
         record(d, a.id, a, r2, add=True)
         if r2["infra"]:
             break
@@ -671,22 +1359,40 @@ def keep_going(d: Path, rd: Path, a, r: dict, name: str, chain: list[str], capac
     return r, name
 
 
+ASKS_LEAD = (" · asks the lead: read the questions in the summary, then answer with "
+             "codex_worker.py steer \"{d}\" --id {wid} \"<answer>\"")
+
+
 @worker_command
 def cmd_run(a) -> None:
     d = Path(a.dir).resolve()
     wait_for_room(a.id)
     fm, _ = m.read_state(d)
-    chain = m.chain_from(fm, a.model or ("astra" if a.cls == "gate" else None))
+    asked, auto = a.model or ("astra" if a.cls == "gate" else None), ""
+    if not asked and m.auto_workers(fm):   # no fixed worker: the subscription that would waste more quota takes the task
+        asked, why = auto_pick(d)
+        auto = asked
+        print(f"{a.id} AUTO {asked} · {why}", flush=True)
+    chain = m.chain_from(fm, asked)
     if a.cls == "gate":
         configured = m.chain_from(fm)
-        start = next((i for i, n in enumerate(configured) if m.resolve_model(n)[:2] == m.resolve_model(chain[0])[:2]), len(configured))
+        # the last entry with the gate's model: a worker entry for the same model at another effort (astra-medium under
+        # workers=auto) must not put the worker fallbacks behind the gate
+        start = max((i for i, n in enumerate(configured) if m.resolve_model(n)[:2] == m.resolve_model(chain[0])[:2]), default=len(configured))
         chain = [n for n in [chain[0], *configured[start + 1:]] if m.resolve_model(n)[0] == "codex"]
     output_path(d, a.out)
     brief = Path(a.brief).read_text(encoding="utf-8")
+    gemini = any(m.resolve_model(n)[0] == "agy" for n in chain)
+    a.mcp_servers = agy_mcp(a.mcp) if gemini else []
     a.read_only = a.read_only or a.cls == "gate"
     a.sha = git(d, "rev-parse", "--verify", "--end-of-options", a.sha + "^{commit}") if a.cls == "gate" else ""
+    brief_path = Path(a.brief).resolve()
+    brief_note = brief_path.relative_to(d).as_posix() if brief_path.is_relative_to(d) else str(brief_path)
     m.upsert_worker(d, a.id, {"started": time.strftime("%Y-%m-%dT%H:%M"), "ended": "", "class": a.cls, "status": "running",
-                            "note": f"ro={int(a.read_only)}" + (f"; sha={a.sha}" if a.sha else "")})
+                            "note": f"ro={int(a.read_only)}" + (f"; sha={a.sha}" if a.sha else "")
+                            + ("" if ";" in brief_note else f"; brief={brief_note}")
+                            + (f"; mcp={agy_mcp_label(a.mcp_servers)}" if gemini and a.mcp_servers != [] else "")
+                            + (f"; auto={auto}" if auto else "")})
     tried, status = [], "failed"
     alive = threading.Event()
     threading.Thread(target=lambda: [m.touch_activity(d) for _ in iter(lambda: alive.wait(60), True)], daemon=True).start()
@@ -694,31 +1400,40 @@ def cmd_run(a) -> None:
         rd = snapshot(d, a.sha) if a.cls == "gate" else real_path(d)
         if a.cls == "gate":
             print(f"{a.id} SNAPSHOT {rd} (share this folder with the Claude reviewer)", flush=True)
-        prompt = brief + footer(d, rd, a.id, a.cls, a.read_only)
         for name in chain:
             agent, model, _ = m.resolve_model(name)
-            if agent != "codex":
+            prompt = brief + footer(d, rd, a.id, a.cls, a.read_only, agent)
+            if agent == "claude":
                 status = "fallback"
                 print(f"{a.id} FALLBACK {name}: start a Claude worker ({name}) with the same brief {a.brief}; "
                       f"Codex tried: {'; '.join(tried) or 'none'}")
                 return
-            r = attempt(d, rd, a.id, name, prompt, a)
+            if agent == "agy":
+                r = agy_attempt(d, rd, a.id, name, prompt, a, fresh_prompt=prompt)
+            else:
+                r = attempt(d, rd, a.id, name, prompt, a)
             record(d, a.id, a, r, add=bool(tried))
             if r["infra"]:
                 tried.append(f"{name}: {' '.join(r['err'].split())[:120] or 'no completed attempt'}")
                 continue
-            r, name = keep_going(d, rd, a, r, name, chain)
-            model = m.resolve_model(name)[1]
+            if agent != "agy":
+                r, name = keep_going(d, rd, a, r, name, chain, brief=prompt)
+            model = r.get("model") or m.resolve_model(name)[1]   # the id that ran: the previous one after a model swap
             a.cleanup_terminal = r["kind"] in ("done", "failed")
             status = "timeout" if r["kind"] == "timeout-partial" else r["kind"]
             ev = r["ev"]
-            print(f"{a.id} {status.upper()} {name} ({model} {r['effort']}) {r['minutes']:.1f} min · "
+            # A Gemini line names the account that did the work, and says why when it is not the first one tried.
+            who = f"{name}@{r['backend']}" if agent == "agy" else name
+            print(f"{a.id} {status.upper()} {who} ({model} {r['effort']}) {r['minutes']:.1f} min · "
                   f"{ev['input'] / 1e6:.2f}M in ({ev['cached'] / 1e6:.2f}M cached) / {ev['output'] / 1e3:.0f}k out · "
-                  f"summary {r['summary']}"
+                  + (f"{ev['requests']} requests, largest {ev['peak'] / 1e3:.0f}k in · " if ev.get("requests") else "")
+                  + f"summary {r['summary']}"
+                  + "".join(f" · {x}" for x in r.get("left") or [])
                   + (" · partial work in tree; steer to continue" if status == "timeout" else "")
+                  + (ASKS_LEAD.format(wid=a.id, d=d) if status == "asking" else "")
                   + (f" · after fallback from {'; '.join(tried)}" if tried else ""))
             return
-        reason = ' '.join('; '.join(tried).split()) or 'no Codex model in the requested chain'
+        reason = ' '.join('; '.join(tried).split()) or 'no Codex or Gemini model in the requested chain'
         print(f"ASTRA UNAVAILABLE: {reason}. Normal round: score with --astra-pending; final gate: two configured Claude reviewers (the gate's Claude model: Fable by default) with --missing-reason."
               if a.cls == "gate" else f"{a.id} FAILED: every model in the chain failed: {reason}")
     finally:
@@ -726,14 +1441,27 @@ def cmd_run(a) -> None:
         finalize(d, a, status)
 
 
+def steer_brief(d: Path, row: dict, wid: str) -> str:
+    """The brief a worker was launched with: the path cmd_run noted, else the usual .tmp/briefs/<id>.md."""
+    noted = next((s[6:] for s in row.get("note", "").split("; ") if s.startswith("brief=")), "")
+    for p in ([d / noted] if noted else []) + [d / ".tmp" / "briefs" / f"{wid}.md"]:
+        try:
+            return p.read_text(encoding="utf-8")
+        except OSError:
+            continue
+    return ""
+
+
 @worker_command
 def cmd_steer(a) -> None:
     d = Path(a.dir).resolve()
     row = next((r for r in read_workers(d) if r.get("id") == a.id), None)
     if not row or not row.get("thread"):
-        raise SystemExit(f"{a.id}: no Codex thread recorded in audits/workers.csv")
+        raise SystemExit(f"{a.id}: no Codex or Gemini thread recorded in audits/workers.csv")
     output_path(d, a.out)
     name = next((n for n, v in m.MODEL_ALIASES.items() if v[1] == row.get("model")), None)
+    if name is None and m.model_role(row.get("model") or "") in m.MODEL_ALIASES:
+        name = m.model_role(row["model"])   # an older id of a role (a swapped or old row) is steered as that role
     if name is None:
         name = "astra" if row.get("class") == "gate" else next(
             (n for n in m.chain_from(m.read_state(d)[0]) if m.resolve_model(n)[0] == "codex"), m.DEFAULT_WORKERS)
@@ -741,7 +1469,7 @@ def cmd_steer(a) -> None:
         name = next(n for n, v in m.MODEL_ALIASES.items() if v[1] == model) + (f"-{effort}" if effort else "")
     if row.get("effort"):
         name = name.removesuffix("-" + m.resolve_model(name)[2]) + f"-{row['effort']}"
-    a.recorded_backend = row.get("backend") or "subscription"
+    a.recorded_backend = row.get("backend") or ("agy-local" if row.get("agent") == "agy" else "subscription")
     a.cls = row.get("class")
     a.read_only = a.cls == "gate" or "ro=1" in row.get("note", "").split("; ")
     a.sha = next((s[4:] for s in row.get("note", "").split("; ") if s.startswith("sha=")), "")
@@ -753,15 +1481,29 @@ def cmd_steer(a) -> None:
         rd = snapshot(d, a.sha) if a.cls == "gate" else real_path(d)
         if a.cls == "gate":
             print(f"{a.id} SNAPSHOT {rd} (share this folder with the Claude reviewer)", flush=True)
-        r = attempt(d, rd, a.id, name, a.message + footer(d, rd, a.id, a.cls, a.read_only),
-                    a, resume_thread=row["thread"])
+        gemini = m.resolve_model(name)[0] == "agy"
+        rules = footer(d, rd, a.id, a.cls, a.read_only, "agy" if gemini else "codex")
+        # A new thread (another provider) needs the whole task: the run's brief, then this instruction.
+        brief = steer_brief(d, row, a.id)
+        brief = (brief + "\n\n---\nLatest instruction from the lead:\n" if brief else "") + a.message + rules
+        if gemini:   # the same conversation on the same account; quota moves to the next account with the whole task
+            noted = next((x[4:] for x in row.get("note", "").split("; ") if x.startswith("mcp=")), None)
+            a.mcp_servers = agy_mcp(noted)   # the servers the run kept
+            r = agy_attempt(d, rd, a.id, name, a.message + rules, a, conversation=row["thread"],
+                            account=a.recorded_backend, fresh_prompt=brief)
+        else:
+            r = attempt(d, rd, a.id, name, a.message + rules, a, resume_thread=row["thread"],
+                        fresh_prompt=new_thread_prompt("quota", a.recorded_backend, a.id, brief))
         record(d, a.id, a, r, add=True)
-        if not r["infra"]:
-            r, _ = keep_going(d, rd, a, r, name, [name], capacity=False)
+        if not r["infra"] and not gemini:
+            r, _ = keep_going(d, rd, a, r, name, [name], capacity=False, brief=brief)
         a.cleanup_terminal = r["kind"] in ("done", "failed")
         status = "failed" if r["infra"] else "timeout" if r["kind"] == "timeout-partial" else r["kind"]
-        print(f"{a.id} {status.upper()} (steered) {r['minutes']:.1f} min · summary {r['summary']}"
-              + (" · partial work in tree; steer to continue" if status == "timeout" else ""))
+        alias = next((n for n, v in m.MODEL_ALIASES.items() if v[1] == r["model"]), name)
+        print(f"{a.id} {status.upper()} (steered) " + (f"{alias}@{r['backend']} " if gemini else "")
+              + f"{r['minutes']:.1f} min · summary {r['summary']}" + "".join(f" · {x}" for x in r.get("left") or [])
+              + (" · partial work in tree; steer to continue" if status == "timeout" else "")
+              + (ASKS_LEAD.format(wid=a.id, d=d) if status == "asking" else ""))
     finally:
         finalize(d, a, status)
 
@@ -782,11 +1524,35 @@ def main() -> None:
     p = sp.add_parser("backend-order", help="print the backends to try, in order, that have a key (this PC's order "
                                             "unless dir has its own codex_backends)")
     p.add_argument("dir", nargs="?")
+    sp.add_parser("codex-exe", help="print the Codex CLI a worker would run (the highest version on this PC)")
+    p = sp.add_parser("agy-accounts", help="Gemini worker accounts: which are signed in")
+    p.add_argument("--refresh", action="store_true")
+    p = sp.add_parser("quota", help="both worker subscriptions' weekly quota and which worker (GPT or Neon) workers=auto "
+                                    "would pick now")
+    p.add_argument("dir", nargs="?", default=".")
     p = sp.choices["run"]
     p.add_argument("--backend", choices=BACKENDS, help="start at this backend for this launch")
+    p.add_argument("--mcp", help="Gemini workers: MCP servers to keep, by name (comma list); none are loaded by "
+                                 "default; `all` loads every configured one. MARATHON_AGY_MCP sets the default")
     a = ap.parse_args()
+    if a.cmd == "agy-accounts":
+        for acc in agy_accounts():
+            try:
+                agy_shadow(acc, refresh=a.refresh)
+                who = agy_account_email(acc) or "not signed in"
+            except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+                who = f"unavailable: {e}"
+            print(f"{acc:<10} {who}  ({agy_home(acc)})")
+        return
+    if a.cmd == "quota":
+        pick, why = auto_pick(Path(a.dir).resolve(), fresh=True)
+        print("\n".join(why.split(" · ")) + f"\npick: {pick}")
+        return
     if a.cmd == "backend-args":
         print(shlex.join(backend_args(a.backend)))
+        return
+    if a.cmd == "codex-exe":
+        print(codex_exe())
         return
     if a.cmd == "backend-order":
         order = backend_order(Path(a.dir).resolve()) if a.dir else m.run_value({}, "codex_backends").split(",")
@@ -796,6 +1562,8 @@ def main() -> None:
         ap.error("--sha is required for --class gate")
     if not re.fullmatch(r"[\w-]+", a.id):
         ap.error("--id must be a filename component (letters, digits, underscores or hyphens; no dots)")
+    if os.environ.get("MARATHON_NORMAL_PRIORITY") != "1":  # a worker that measures fps or timing opts out (lessons)
+        lower_priority()  # below-normal before codex starts, so codex and every child inherit it
     a.f(a)
 
 

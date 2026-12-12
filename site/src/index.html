@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Marathon — multi-hour projects for Claude Code and Codex</title>
-<meta name="description" content="Marathon is a free skill for Claude Code and OpenAI Codex that runs multi-hour projects to a scored finish: parallel workers, a two-model review gate every round, and delivery without anyone typing 'continue'.">
+<meta name="description" content="Marathon is a free skill for Claude Code and OpenAI Codex that runs multi-hour projects to a scored finish: parallel workers, a two-model review gate at the moments that matter, and delivery without anyone typing 'continue'.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23b4531f'/%3E%3Ctext x='16' y='23' font-family='Segoe UI,Arial' font-size='20' font-weight='700' fill='white' text-anchor='middle'%3EM%3C/text%3E%3C/svg%3E">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Marathon — multi-hour projects for Claude Code and Codex">
-<meta property="og:description" content="Marathon is a free skill for Claude Code and OpenAI Codex that runs multi-hour projects to a scored finish: parallel workers, a two-model review gate every round, and delivery without anyone typing 'continue'.">
+<meta property="og:description" content="Marathon is a free skill for Claude Code and OpenAI Codex that runs multi-hour projects to a scored finish: parallel workers, a two-model review gate at the moments that matter, and delivery without anyone typing 'continue'.">
 <meta property="og:url" content="https://toolkits.falconshire.com/marathon/">
 <meta name="twitter:card" content="summary">
 <link rel="stylesheet" href="kit/v1.css">
@@ -35,8 +35,8 @@
 Progress ████████████░░░░░░░░ 58%
 Targets  14 / 22 met
 Score    73.5 → 76.5 → 77.0   pass 75
-Workers  3 running · GPT-6.2-Sol high
-Gate     Fable 5.2 high + GPT-6.2-Astra high
+Workers  3 running · GPT Sol high
+Gate     Fable 5.2 high + GPT Astra high
 Next     inventory walk · UI audit</pre>
       <figcaption>Simplified from a real business-system run (57-hour budget, 47.9 h used). Ask “progress” at any time for a board like this plus the lead's own assessment.</figcaption>
     </figure>
@@ -50,22 +50,22 @@ Next     inventory walk · UI audit</pre>
     </div>
 
     <section class="k-section" id="how">
-      <div class="k-section__head"><h2>You talk to one lead; workers build; two models grade every round</h2></div>
-      <p class="k-prose m-how-intro">Marathon plans the work, runs parallel workers, has two different models grade every round against targets you agreed at the start, and keeps going until the target is met, the score stops improving or the budget runs out. Then it ships and writes you a decision memo.</p>
+      <div class="k-section__head"><h2>You talk to one lead; workers build; two models review before it ships</h2></div>
+      <p class="k-prose m-how-intro">Marathon plans the work, runs parallel workers, has two different models review the first complete version and the version it is about to deliver against targets you agreed at the start, fixes what they find and ships. If the budget runs out first, it stops with a decision memo.</p>
       <figure class="k-figure m-flow-fig">
         <svg class="m-flow" viewBox="0 0 1000 250" role="img" aria-label="The Marathon loop: kickoff, dispatch, report, gate, then fix or ship">
           <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="m-flow__arrow"/></marker></defs>
           <g class="m-flow__step m-flow__step--lead"><rect x="10" y="40" width="170" height="110" rx="6"/><text x="95" y="78">1 Kickoff</text><text x="95" y="104" class="s">≤5 questions, defaults</text><text x="95" y="124" class="s">preselected · targets set</text></g>
-          <g class="m-flow__step"><rect x="210" y="40" width="170" height="110" rx="6"/><text x="295" y="78">2 Dispatch</text><text x="295" y="104" class="s">short briefs to parallel</text><text x="295" y="124" class="s">Codex or Claude workers</text></g>
+          <g class="m-flow__step"><rect x="210" y="40" width="170" height="110" rx="6"/><text x="295" y="78">2 Dispatch</text><text x="295" y="104" class="s">short briefs to parallel</text><text x="295" y="124" class="s">Codex, Gemini or Claude workers</text></g>
           <g class="m-flow__step"><rect x="410" y="40" width="170" height="110" rx="6"/><text x="495" y="78">3 Report</text><text x="495" y="104" class="s">each worker files a</text><text x="495" y="124" class="s">≤300-word summary</text></g>
           <g class="m-flow__step"><rect x="610" y="40" width="170" height="110" rx="6"/><text x="695" y="78">4 Gate</text><text x="695" y="104" class="s">Fable + Astra score the</text><text x="695" y="124" class="s">same frozen commit</text></g>
-          <g class="m-flow__step m-flow__step--end"><rect x="810" y="40" width="180" height="110" rx="6"/><text x="900" y="78">5 Fix or ship</text><text x="900" y="104" class="s">below target: next wave</text><text x="900" y="124" class="s">passed: commit, deploy</text></g>
+          <g class="m-flow__step m-flow__step--end"><rect x="810" y="40" width="180" height="110" rx="6"/><text x="900" y="78">5 Fix, then ship</text><text x="900" y="104" class="s">each fix checked by a worker</text><text x="900" y="124" class="s">final gate: ship</text></g>
           <path d="M180 95H205" class="m-flow__line" marker-end="url(#ar)"/><path d="M380 95H405" class="m-flow__line" marker-end="url(#ar)"/><path d="M580 95H605" class="m-flow__line" marker-end="url(#ar)"/><path d="M780 95H805" class="m-flow__line" marker-end="url(#ar)"/>
           <path d="M880 150V205H295V155" class="m-flow__line m-flow__line--back" marker-end="url(#ar)"/>
-          <text x="590" y="228" class="m-flow__note">not there yet: the lead plans the next wave from the reviewers' biggest gaps</text>
+          <text x="590" y="228" class="m-flow__note">first gate: fix the problem list, a worker checks each fix; the final gate comes before delivery</text>
         </svg>
-        <ol class="m-flow-list"><li><b>1 Kickoff</b><span>At most five questions, defaults preselected; targets set</span></li><li><b>2 Dispatch</b><span>Short briefs to parallel Codex or Claude workers</span></li><li><b>3 Report</b><span>Each worker files a summary of 300 words or less</span></li><li><b>4 Gate</b><span>Fable and Astra score the same frozen commit</span></li><li><b>5 Fix or ship</b><span>Below target: plan the next wave from the biggest gaps. Passed: commit and deploy</span></li></ol>
-        <figcaption>The lead only decides. When its context passes 300k tokens it hands over to a fresh lead through STATE.md, so a run can last days.</figcaption>
+        <ol class="m-flow-list"><li><b>1 Kickoff</b><span>At most five questions, defaults preselected; targets set</span></li><li><b>2 Dispatch</b><span>Short briefs to parallel Codex, Gemini or Claude workers</span></li><li><b>3 Report</b><span>Each worker files a summary of 300 words or less</span></li><li><b>4 Gate</b><span>Fable and Astra score the same frozen commit: on the first complete version and before delivery</span></li><li><b>5 Fix or ship</b><span>Fix the problem list; a worker checks each fix. At the final gate with nothing critical: fix everything listed and ship, no further review</span></li></ol>
+        <figcaption>The lead only decides. Everything it needs lives in STATE.md and the charter, so a run survives context compaction and can last days.</figcaption>
       </figure>
     </section>
 
@@ -73,11 +73,11 @@ Next     inventory walk · UI audit</pre>
       <div class="k-section__head"><h2>What it does for you</h2></div>
       <dl class="m-features">
         <div class="m-feat"><dt>Asks once, then works</dt><dd>At most five questions at kickoff, each with a default already selected. Answer with one click, or walk away: after 10 minutes it starts on the defaults.</dd></div>
-        <div class="m-feat"><dt>Done means you would use it</dt><dd>The charter fixes a benchmark, numeric targets and a pass mark, but the score is only the floor: done means neither reviewer lists a serious problem and both would use the result as is.</dd></div>
+        <div class="m-feat"><dt>Done means you would use it</dt><dd>The charter fixes a benchmark, numeric targets and a pass mark, but the score is only the floor: a clean pass means neither reviewer lists a serious problem and both would use the result as is. When the final review finds nothing critical, the lead fixes everything it listed and ships.</dd></div>
         <div class="m-feat"><dt>Parallel workers</dt><dd>Several bounded workers at a time (four in the default balanced mode) write code, research, run tests or polish pages. Each returns a short summary; full reports go to files.</dd></div>
-        <div class="m-feat"><dt>Two-model review gate</dt><dd>Claude Fable 5.2 and GPT-6.2-Astra grade the same frozen commit independently. Big disagreements are ruled on with evidence, not averaged away.</dd></div>
-        <div class="m-feat"><dt>Never needs “continue”</dt><dd>A stop hook keeps the run going until a stop rule holds: target met, three rounds without real gains, budget used, or something only you can do.</dd></div>
-        <div class="m-feat"><dt>Survives long contexts</dt><dd>Progress lives in STATE.md, not in memory. A fresh lead takes over at a quiet point and picks up exactly where the last one stopped.</dd></div>
+        <div class="m-feat"><dt>Two-model review gate</dt><dd>Claude Fable 5.2 and GPT Astra grade the same frozen commit independently, twice a run by default. Fixes in between are checked step by step by a worker, not by another review. Big disagreements are ruled on with evidence, not averaged away.</dd></div>
+        <div class="m-feat"><dt>Never needs “continue”</dt><dd>A stop hook keeps the run going until a stop rule holds: the work is shipped, the budget is used, or something only you can do is left.</dd></div>
+        <div class="m-feat"><dt>Survives long contexts</dt><dd>Progress lives in STATE.md, not in memory. After every context compaction the lead rereads its files and picks up exactly where it stopped.</dd></div>
         <div class="m-feat"><dt>Counts the cost</dt><dd>Every worker gets a ledger row. <code>marathon.py usage</code> prices Claude tokens by type, so you see where the money goes.</dd></div>
         <div class="m-feat"><dt>Ships, then reports</dt><dd>The final gate is the independent review. The lead commits, deploys, checks the live version and ends with a memo: what changed, limits, options.</dd></div>
       </dl>
@@ -85,22 +85,22 @@ Next     inventory walk · UI audit</pre>
     </section>
 
     <section class="k-section" id="modes">
-      <div class="k-section__head"><h2>Two modes: Codex workers by default, or all Claude</h2></div>
+      <div class="k-section__head"><h2>Codex workers by default; Gemini workers or all Claude when you prefer</h2></div>
       <div class="k-table-wrap m-modes-desktop"><table class="k-table m-modes">
-        <thead><tr><th></th><th>Codex workers (default)</th><th>All Claude</th></tr></thead>
+        <thead><tr><th></th><th>Codex workers (default)</th><th>Gemini workers</th><th>All Claude</th></tr></thead>
         <tbody>
-          <tr><td>Lead</td><td colspan="2">The session you talk to: Claude Opus in Claude Code, or your model in Codex</td></tr>
-          <tr><td>Workers</td><td data-label="Codex workers (default)">GPT-6.2-Sol high → GPT-6.2-Astra high → Claude Sonnet</td><td data-label="All Claude">Claude Sonnet → Claude Opus</td></tr>
-          <tr><td>Review gate</td><td data-label="Codex workers (default)">Fable 5.2 high + Astra high, every round</td><td data-label="All Claude">Fable every round, Astra added at the final gate</td></tr>
-          <tr><td>Whose quota</td><td data-label="Codex workers (default)">Workers on your ChatGPT/Codex plan or your own API endpoint; lead and Fable on Claude</td><td data-label="All Claude">Almost everything on Claude</td></tr>
-          <tr><td>Pick it when</td><td data-label="Codex workers (default)">Most long projects</td><td data-label="All Claude">No Codex, or the task needs Claude-only tools</td></tr>
+          <tr><td>Lead</td><td colspan="3">The session you talk to: Claude Opus in Claude Code, or your model in Codex</td></tr>
+          <tr><td>Workers</td><td data-label="Codex workers (default)">GPT Sol high → GPT Astra high → Claude Sonnet</td><td data-label="Gemini workers">Gemini 4 Neon high, then the Codex chain</td><td data-label="All Claude">Claude Sonnet → Claude Opus</td></tr>
+          <tr><td>Review gate</td><td data-label="Codex workers (default)">Fable 5.2 high + Astra high, on the first complete version and before delivery</td><td data-label="Gemini workers">The same</td><td data-label="All Claude">Fable; Astra added at the final gate (without Codex: a second fresh Claude reviewer, disclosed)</td></tr>
+          <tr><td>Whose quota</td><td data-label="Codex workers (default)">Workers on your ChatGPT/Codex plan or your own API key; lead and Fable on Claude</td><td data-label="Gemini workers">Workers on your Google plan through the Antigravity CLI</td><td data-label="All Claude">Almost everything on Claude</td></tr>
+          <tr><td>Pick it when</td><td data-label="Codex workers (default)">Most long projects</td><td data-label="Gemini workers">You want Gemini to build, or builder and reviewers from three vendors</td><td data-label="All Claude">No Codex, or the task needs Claude-only tools</td></tr>
         </tbody>
-      </table></div>
-      <dl class="m-modes-phone"><div class="m-mode"><dt>Lead</dt><dd><span class="m-mode__label">Codex workers (default)</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd><dd><span class="m-mode__label">All Claude</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd></div>
-<div class="m-mode"><dt>Workers</dt><dd><span class="m-mode__label">Codex workers (default)</span>GPT-6.2-Sol high → GPT-6.2-Astra high → Claude Sonnet</dd><dd><span class="m-mode__label">All Claude</span>Claude Sonnet → Claude Opus</dd></div>
-<div class="m-mode"><dt>Review gate</dt><dd><span class="m-mode__label">Codex workers (default)</span>Fable 5.2 high + Astra high, every round</dd><dd><span class="m-mode__label">All Claude</span>Fable every round, Astra added at the final gate</dd></div>
-<div class="m-mode"><dt>Whose quota</dt><dd><span class="m-mode__label">Codex workers (default)</span>Workers on your ChatGPT/Codex plan or your own API endpoint; lead and Fable on Claude</dd><dd><span class="m-mode__label">All Claude</span>Almost everything on Claude</dd></div>
-<div class="m-mode"><dt>Pick it when</dt><dd><span class="m-mode__label">Codex workers (default)</span>Most long projects</dd><dd><span class="m-mode__label">All Claude</span>No Codex, or the task needs Claude-only tools</dd></div></dl>
+      </table>
+      <dl class="m-modes-phone"><div class="m-mode"><dt>Lead</dt><dd><span class="m-mode__label">Codex workers (default)</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd><dd><span class="m-mode__label">Gemini workers</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd><dd><span class="m-mode__label">All Claude</span>The session you talk to: Claude Opus in Claude Code, or your model in Codex</dd></div>
+<div class="m-mode"><dt>Workers</dt><dd><span class="m-mode__label">Codex workers (default)</span>GPT Sol high → GPT Astra high → Claude Sonnet</dd><dd><span class="m-mode__label">Gemini workers</span>Gemini 4 Neon high, then the Codex chain</dd><dd><span class="m-mode__label">All Claude</span>Claude Sonnet → Claude Opus</dd></div>
+<div class="m-mode"><dt>Review gate</dt><dd><span class="m-mode__label">Codex workers (default)</span>Fable 5.2 high + Astra high, on the first complete version and before delivery</dd><dd><span class="m-mode__label">Gemini workers</span>The same</dd><dd><span class="m-mode__label">All Claude</span>Fable; Astra added at the final gate (without Codex: a second fresh Claude reviewer, disclosed)</dd></div>
+<div class="m-mode"><dt>Whose quota</dt><dd><span class="m-mode__label">Codex workers (default)</span>Workers on your ChatGPT/Codex plan or your own API key; lead and Fable on Claude</dd><dd><span class="m-mode__label">Gemini workers</span>Workers on your Google plan through the Antigravity CLI</dd><dd><span class="m-mode__label">All Claude</span>Almost everything on Claude</dd></div>
+<div class="m-mode"><dt>Pick it when</dt><dd><span class="m-mode__label">Codex workers (default)</span>Most long projects</dd><dd><span class="m-mode__label">Gemini workers</span>You want Gemini to build, or builder and reviewers from three vendors</dd><dd><span class="m-mode__label">All Claude</span>No Codex, or the task needs Claude-only tools</dd></div></dl>
       <p class="k-prose m-small">Switch any time by saying so (“workers to Astra”, “switch to all Claude”); it takes effect from the next worker. Biology topics can use Sonnet + Astra as the gate when the Claude reviewer declines the subject.</p>
     </section>
 
@@ -145,7 +145,7 @@ Next     inventory walk · UI audit</pre>
         <a class="k-btn k-btn--primary m-btn-big" href="/marathon-skill.zip" download>Download the installer</a>
         <a class="k-btn m-btn-big" href="/docs/">Read the guide</a>
       </div>
-      <p class="k-prose m-small">Requirements: Python 3.10 or newer and Claude Code; for the default mode also the OpenAI Codex CLI signed in to ChatGPT, or your own OpenAI-compatible endpoint set in <code>MARATHON_API_BASE_URL</code> and <code>MARATHON_API_KEY</code>. To remove it, run the installer with <code>-Uninstall</code> (Windows) or <code>--uninstall</code>.</p>
+      <p class="k-prose m-small">Requirements: Python 3.10 or newer, and Claude Code (the Claude reviewer always runs there; the lead can be Claude Code or Codex). The default mode also needs the OpenAI Codex CLI, signed in to ChatGPT or given your own OpenAI-compatible key in <code>MARATHON_API_BASE_URL</code> and <code>MARATHON_API_KEY</code>. To remove it, run the installer with <code>-Uninstall</code> (Windows) or <code>--uninstall</code>.</p>
     </section>
 
     <section class="k-section" id="faq">
@@ -153,8 +153,8 @@ Next     inventory walk · UI audit</pre>
       <div class="m-faq">
         <details><summary>Will it spend money or publish things without asking?</summary><p>No. Payments, public publishing, deletions, sign-ins and extra budget are always your decision. Everything else follows the defaults you saw at kickoff.</p></details>
         <details><summary>What if I'm away when it asks something?</summary><p>Ordinary questions take their defaults after 10 minutes (you can change the wait or set it to zero). Must-decide items are parked while the run continues with everything else.</p></details>
-        <details><summary>Do I need both Claude Code and Codex?</summary><p>You need Claude Code: the lead and the review gate run on Claude. The Codex CLI is needed only for the default Codex-worker mode (signed in to ChatGPT, or with your own API endpoint). All-Claude mode works without it.</p></details>
-        <details><summary>How is this different from a long prompt?</summary><p>A long prompt forgets, drifts and stops. Marathon keeps state in files, fixes targets up front, scores every round with two independent models, rotates the lead before its context degrades and stops by rule, not by mood.</p></details>
+        <details><summary>Do I need both Claude Code and Codex?</summary><p>You need Claude Code: the Claude reviewer always runs there, and it can also be the lead (Codex can lead too). The Codex CLI is needed for the default Codex-worker mode and for the Astra reviewer, signed in to ChatGPT or with your own API key. All-Claude mode works without Codex; its final review then uses a second fresh Claude reviewer and says so.</p></details>
+        <details><summary>How is this different from a long prompt?</summary><p>A long prompt forgets, drifts and stops. Marathon keeps state in files, fixes targets up front, has two independent models review the work before it ships, rereads its files after every context compaction and stops by rule, not by mood.</p></details>
         <details><summary>What kinds of projects suit it?</summary><p>Anything that takes hours and can be judged: web apps and business systems, browser games, data sites and atlases, and sourced research reports with numbers and a recommendation. Not a two-minute fix.</p></details>
       </div>
     </section>

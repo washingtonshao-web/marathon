@@ -9,6 +9,10 @@ Every time a registered session is allowed to stop, one line goes to ~/.claude/m
 - waiting_on set (lead waits for background workers or commands, which notify the session when they finish or fail) and
   younger than WAIT_MAX_MIN, with budget left → allow the turn to end. The limit only applies at the next Stop event; it is
   not a timer.
+  Exception: at ANCHOR_MIN_K+ context with a Handoff block older than the last worker or user change, block once (per
+  change) so the lead refreshes it before going idle: Claude Code compacts a session left idle for an hour (2026-11-17).
+  Same for quota watchers: fewer than 2 armed for this Claude Code process → block once (per process, then every
+  WATCH_RETELL_MIN) with the command. A restarted process inherits no watcher that can wake it (2026-11-17).
 - budget reached (work hours ≥ budget_hours) → block once: ship the best verified version, write the decision memo.
 - otherwise block and tell Claude to continue. Progress = a change in the key STATE fields; after STALE_LIMIT
   continues without progress, block one last time asking for the decision memo, then allow stops (recorded as
@@ -34,9 +38,13 @@ REGISTRY = BASE / "active"
 KEYS = ("phase", "progress", "targets_met", "gate_round", "last_score", "next", "changed", "link", "waiting_on")
 IDLE_MIN = 30        # a gap longer than this without activity is not work time ...
 WAIT_IDLE_MIN = 90   # ... or this long while the lead has said it waits for background work (waiting_on)
-ROTATE_DEFAULT_K = 300   # thousands of context tokens; the old default 150 counts as 300 (user, 2026-11-05)
-ROTATE_REMINDERS = 3
-TERMINAL = {"done", "partial", "failed", "timeout", "fallback"}
+# A Claude lead stays in one session and Claude Code compacts it: when left idle ~1 h at 200k+ context (idle compaction,
+# Claude Code 2.1.309+) or at its auto-compact window. Above this many thousand tokens the lead keeps STATE.md's Handoff
+# block newer than its last worker or user change, so whatever the summary drops can be found again (2026-11-17).
+ANCHOR_MIN_K = int(os.environ.get("MARATHON_ANCHOR_MIN_K") or 150)
+WATCH_RETELL_MIN = 30    # repeat the missing-watcher command at most this often within one Claude Code process
+HANDOFF_WAIT_MIN = 15    # an unclaimed hand-off older than this is aborted and the old lead continues (user, 2026-11-17)
+TERMINAL = {"done", "partial", "failed", "timeout", "fallback", "asking"}
 # What to do now, per phase: shown when the hook continues the lead and at the end of `marathon.py status`.
 PHASE_TODO = {
     "intake": ("Write CHARTER 'What the user will do with it' in the user's words, with 2-3 ways it could be wrong.",
@@ -48,9 +56,9 @@ PHASE_TODO = {
               "At 15-20% of the budget send the direction preview (marathon.py ask, default keep going).",
               "Wait for workers in the background (marathon.py wait <dir> --for <ids>); when the user writes, answer in a sentence or two first."),
     "gate": ("Fix the problem list from the most serious down, and fix whole classes, not single instances.",
-             "Done = no critical or major problem and both reviewers USE: yes; the score is only the floor.",
+             "Two gates by default; confirm fixes with a fix check, not another gate. Final gate with no critical: fix everything, fix-check the majors, ship.",
              "Never pause to wait for the user's score; only going live waits for the user."),
-    "ship": ("Release only the exact reviewed commit after the hard checks; go live on the user's word where CHARTER says so.",
+    "ship": ("Release the final fixed commit after its hard checks pass and the fix check confirms the majors; go live on the user's word where CHARTER says so.",
              "Report what changed, what is left and the links."),
 }
 
@@ -130,6 +138,91 @@ def workers_running(project):
             return any(r.get("started") and not r.get("ended") and r.get("status") not in TERMINAL for r in csv.DictReader(f))
     except OSError:
         return False
+
+
+def workers_asking(project):
+    """Ids of workers that stopped with questions for the lead (status asking in audits/workers.csv)."""
+    p = Path(project) / "audits" / "workers.csv"
+    try:
+        import csv
+        with p.open(encoding="utf-8", newline="") as f:
+            return [r["id"] for r in csv.DictReader(f) if r.get("status") == "asking"]
+    except (OSError, KeyError):
+        return []
+
+
+def last_change(project):
+    """Epoch seconds of the newest real change: a worker starting or ending (the started/ended columns of
+    audits/workers.csv) or a user message (PROMPTS.md mtime); 0 if neither. Not the ledger's mtime: running workers
+    rewrite their minutes and token counts there every few minutes, which made the handoff reminder repeat with
+    nothing new to record (user, 2026-11-29)."""
+    import csv
+    times = []
+    try:
+        times.append((Path(project) / "PROMPTS.md").stat().st_mtime)
+    except OSError:
+        pass
+    ledger = Path(project) / "audits" / "workers.csv"
+    try:
+        with open(ledger, encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                for key in ("started", "ended"):
+                    try:
+                        times.append(dt.datetime.fromisoformat((row.get(key) or "").strip()).timestamp())
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return max(times, default=0.0)
+
+
+def handoff_stale(project, fm):
+    """'' when STATE.md's Handoff block (front-matter handoff_at) is at least as new as the last change, else why not."""
+    changed = last_change(project)
+    try:
+        written = dt.datetime.fromisoformat(fm.get("handoff_at") or "").timestamp()
+    except ValueError:
+        return "no Handoff block written yet"
+    return "" if written + 1 >= changed else "the Handoff block is older than the last worker or user change"
+
+
+def anchor_reminder(project, fm, info, transcript, tool):
+    """One reminder per change while context is past ANCHOR_MIN_K and the Handoff block is stale; '' otherwise."""
+    why = handoff_stale(project, fm)
+    if not why:
+        return ""
+    stamp = f"{last_change(project):.0f}"
+    if info.get("anchor_told") == stamp:
+        return ""
+    used = context_tokens(transcript)
+    if used < ANCHOR_MIN_K * 1000:
+        return ""
+    info["anchor_told"] = stamp
+    return (f"Context is {used // 1000}k tokens and {why}. Claude Code compacts this session by itself (left idle ~1 h, or at "
+            f"its window), and this lead continues in the same session. Before going idle, refresh it: `{tool} handoff \"{project}\" "
+            "--save-only --note \"pending: <user or coordinator instructions not yet done, verbatim, or none>\" --note "
+            "\"believe: <judgments not written anywhere else, or none>\"` (running workers and next are added for you).")
+
+
+def watch_note(sid, fm, info):
+    """The command to start missing quota watchers when fewer than SLOTS can wake this Claude Code process, once per
+    process and then every WATCH_RETELL_MIN; '' when armed, told already, or auto_resume is off."""
+    if fm.get("auto_resume", "on").strip().lower() in ("off", "no", "false", "0"):
+        return ""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import quota_watch as qw  # noqa: E402
+        n = qw.armed(qw.STATE / sid)
+        if n >= qw.SLOTS:
+            return ""
+        me, now, told = str(qw.owner_of(os.getpid())), dt.datetime.now().timestamp(), info.get("watch_told") or {}
+        if told.get("owner") == me and now - told.get("at", 0) < WATCH_RETELL_MIN * 60:
+            return ""
+        info["watch_told"] = {"owner": me, "at": now}
+        return (f"Quota watch: {n}/{qw.SLOTS} armed for this Claude Code process (watchers started by an earlier process can't "
+                f"wake it). Start {qw.SLOTS - n} now, each as its own Bash call with run_in_background: {qw.command()}")
+    except Exception:  # never let the watcher check break the hook
+        return ""
 
 
 def save(path, info):
@@ -216,7 +309,13 @@ def main():
     except ValueError:
         work, budget = 0.0, 0.0
     if fm.get("waiting_on") and minutes_since(fm.get("waiting_since")) < WAIT_MAX_MIN and not (budget and work >= budget):
+        # The wait is where Claude Code's idle compaction strikes, so the context check runs here too (it used to run
+        # only on the continue path below, which a waiting lead never reaches: 0 of 48 stops on 2026-11-17).
+        note = " ".join(x for x in (anchor_reminder(project, fm, info, data.get("transcript_path"), tool), watch_note(sid, fm, info)) if x)
         save(reg, info)
+        if note:
+            block(f"Marathon project {project.name}: {note} Then end the turn; the wait ({fm.get('waiting_on')}) still holds.")
+            return
         log_release(sid, project, f"waiting on {fm.get('waiting_on')}")
         return
     if budget and work >= budget and not info.get("budget_told"):
@@ -225,6 +324,16 @@ def main():
         block(f"Marathon project {project.name}: the work budget ({budget:g} h) is used up ({work:.1f} h). Do the BUDGET stop in the "
               f"marathon skill's gate.md now: ship the best version that passes the release checks, write the decision memo, then "
               f"`{tool} set \"{project}\" --status paused --reason budget` and stop.")
+        return
+    pending = fm.get("handoff_pending")
+    if pending and minutes_since(pending) >= HANDOFF_WAIT_MIN and info.get("handoff_told") != pending:
+        # The Claude app shows a lead-started successor as a card that waits for a click; never sit idle on it (2026-11-17).
+        info["handoff_told"] = pending
+        save(reg, info)
+        block(f"Marathon project {project.name}: no successor has claimed the hand-off of {pending} within {HANDOFF_WAIT_MIN} min. "
+              f"Don't wait for it: `{tool} handoff-abort \"{project}\"`, withdraw the successor card (dismiss_task), and keep leading "
+              "here from STATE.md next; Claude Code compacts the context by itself and marathon's compact hooks re-anchor it. "
+              "Keep the Handoff block current instead of handing off again.")
         return
     sig = hashlib.sha1("|".join(fm.get(k, "") for k in KEYS).encode("utf-8")).hexdigest()
     info["stale"] = info.get("stale", 0) + 1 if sig == info.get("sig") else 0
@@ -237,17 +346,17 @@ def main():
     info["blocks"] = info.get("blocks", 0) + 1
     info.pop("released", None)
     extra = []
-    rot = fm.get("rotate_at", "")
-    k = int(rot) if rot.isdigit() else ROTATE_DEFAULT_K
-    k = ROTATE_DEFAULT_K if k == 150 else k
-    k = 0 if fm.get("lead_style") == "hands-on" else k  # a hands-on lead does not rotate (rotation.md)
-    if k and info.get("rotate_told", 0) < ROTATE_REMINDERS and not workers_running(project):
-        used = context_tokens(data.get("transcript_path"))
-        if used > k * 1000:
-            info["rotate_told"] = info.get("rotate_told", 0) + 1
-            extra.append(f"Context is {used // 1000}k tokens (hand off at {k}k) and no worker is running: hand off now "
-                         f"(references/rotation.md, `{tool} handoff \"{project}\" --why \"context threshold\"`). "
-                         f"Reminder {info['rotate_told']}/{ROTATE_REMINDERS}.")
+    note = anchor_reminder(project, fm, info, data.get("transcript_path"), tool)  # replaces the 300k new-session hand-off
+    if note:
+        extra.append(note)
+    watch = watch_note(sid, fm, info)
+    if watch:
+        extra.append(watch)
+    asking = workers_asking(project)
+    if asking:
+        extra.append(f"Workers waiting for your answer: {', '.join(asking)}. Read the questions in each report and answer with "
+                     f"`codex_worker.py steer \"{project}\" --id <id> \"<answer>\"` before anything else; a question only the "
+                     "user can decide goes through marathon.py ask.")
     review = fm.get("plateau_review") or ""
     if review.startswith("due") and info.get("plateau_told") != review:
         info["plateau_told"] = review

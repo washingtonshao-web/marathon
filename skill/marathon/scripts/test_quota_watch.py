@@ -18,8 +18,8 @@ def check(name, cond, detail=""):
         FAILED.append(name)
 
 
-def transcript(path, last):
-    rows = [{"type": "user", "uuid": "u1", "message": {"role": "user", "content": "go"}}, last]
+def transcript(path, last, *after):
+    rows = [{"type": "user", "uuid": "u1", "message": {"role": "user", "content": "go"}}, last, *after]
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
@@ -55,16 +55,36 @@ def main():
         out = run(tmp, t, "--max-hours", "0.001")
         check("a normal last turn never wakes", "QUOTA RESET" not in out, out)
 
+        # 2026-11-19: a task notification written 7 s after bioinfo's limit error hid it from the last-record rule.
+        note = {"type": "user", "uuid": "n1", "message": {"role": "user", "content": "<task-notification>agent failed</task-notification>"}}
+        queued = {"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>x</task-notification>"}
+        grace = {"type": "user", "uuid": "m1", "isMeta": True, "message": {"role": "user", "content": "[Usage limit reached; ...]"}}
+        other_error = {"type": "assistant", "uuid": "o1", "isApiErrorMessage": True, "error": "overloaded",
+                       "message": {"role": "assistant", "content": []}}
+        reply = {"type": "assistant", "uuid": "a2", "message": {"role": "assistant", "content": "back at work"}}
+        transcript(t, quota_error("e3", time.time() - 10), note, queued)
+        check("a notification written after the limit error still wakes (bioinfo, 11-19)", "QUOTA RESET" in run(tmp, t))
+        transcript(t, quota_error("e4", time.time() - 10), grace, note, other_error)
+        check("notes and a non-limit API error after it still wake", "QUOTA RESET" in run(tmp, t))
+        transcript(t, quota_error("e5", time.time() - 10), note, reply)
+        out = run(tmp, t, "--max-hours", "0.001")
+        check("a normal reply after the limit error means resumed: no wake", "QUOTA RESET" not in out, out)
+
         args = [sys.executable, str(SCRIPT), "--session", "s1", "--transcript", str(t), "--state", str(tmp / "state"), "--poll", "1"]
         procs = [subprocess.Popen(args, stdout=subprocess.PIPE, text=True) for _ in range(2)]  # started together
-        time.sleep(2)
-        status = subprocess.run(args + ["--status"], capture_output=True, text=True).stdout.strip()
+        for _ in range(20):  # Python takes 1-2 s to start on a busy PC: wait for both slots, up to 10 s
+            time.sleep(0.5)
+            status = subprocess.run(args + ["--status"], capture_output=True, text=True).stdout.strip()
+            if status == "2/2":
+                break
         third = subprocess.run(args, capture_output=True, text=True, timeout=10).stdout
         check("two watchers started together take two slots", status == "2/2", status)
         check("a third watcher starts nothing", "already armed" in third, third)
         for p in procs:
             p.kill()
             p.wait()
+
+        ownership(tmp, t)
 
         sys.path.insert(0, str(HERE))
         import marathon
@@ -91,6 +111,68 @@ def main():
 
     print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: {FAILED}")
     sys.exit(1 if FAILED else 0)
+
+
+def sleeper(seconds=120):
+    return subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"])
+
+
+def ownership(tmp, t):
+    """A watcher belongs to the Claude Code process that started it (2026-11-17: after a restart the old watchers ran on
+    as orphans, held both slots, fired into a process that no longer existed, and no session woke)."""
+    sys.path.insert(0, str(HERE))
+    import quota_watch as qw
+    if qw.processes() is None:
+        print("skip ownership checks (no process table here: psutil missing)")
+        return
+    state = tmp / "own"
+    sess = state / "s1"
+    sess.mkdir(parents=True)
+    gone = sleeper()
+    gone_owner = [gone.pid, qw.started(gone.pid)]
+    gone.kill()
+    gone.wait()
+    slot = sess / "slot-1"
+    slot.write_text(json.dumps({"pid": os.getpid(), "owner": [os.getpid(), qw.started(os.getpid())]}), encoding="utf-8")
+    check("a slot whose Claude Code process runs is armed", qw.live(slot, 1))
+    slot.write_text(json.dumps({"pid": os.getpid(), "owner": gone_owner}), encoding="utf-8")
+    check("a slot whose Claude Code process has ended is not armed", not qw.live(slot, 1))
+
+    # A slot written before owners were recorded holds only the pid: an orphaned process there is not armed either.
+    code = ("import subprocess, sys; d = subprocess.DEVNULL; "
+            "print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=d, stdout=d, stderr=d).pid)")
+    orphan = int(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30).stdout)
+    slot.write_text(str(orphan), encoding="utf-8")
+    check("an orphaned process has no Claude Code owner, so its old-style slot is not armed",
+          qw.owner_of(orphan) is None and not qw.live(slot, 1), qw.owner_of(orphan))
+    os.kill(orphan, 15)
+
+    # The 11-17 case: two orphans hold both slots. Status must say 0/2 and a new watcher must end them and start.
+    orphans = [sleeper() for _ in range(2)]
+    for i, o in enumerate(orphans, 1):
+        (sess / f"slot-{i}").write_text(json.dumps({"pid": o.pid, "owner": gone_owner}), encoding="utf-8")
+    base = [sys.executable, str(SCRIPT), "--session", "s1", "--transcript", str(t), "--state", str(state), "--poll", "1"]
+    status = lambda: subprocess.run(base + ["--status"], capture_output=True, text=True, timeout=30).stdout.strip()
+    check("watchers whose Claude Code process has ended don't count as armed", status() == "0/2", status())
+    owner = sleeper()
+    w = subprocess.Popen(base, stdout=subprocess.PIPE, text=True, env=dict(os.environ, MARATHON_QUOTA_OWNER=str(owner.pid)))
+    time.sleep(3)
+    ended = [o.poll() is not None for o in orphans]
+    now = status()
+    check("a new watcher ends the orphans and takes a slot", all(ended) and now == "1/2", f"{ended} {now}")
+    owner.kill()
+    owner.wait()
+    try:
+        out = w.communicate(timeout=15)[0]
+    except subprocess.TimeoutExpired:
+        w.kill()
+        out = w.communicate()[0] + " (still running 15 s after its owner ended)"
+    check("a watcher leaves once its Claude Code process has ended, and says what it ended at start",
+          "has ended" in out and "ended 2 orphaned" in out, out)
+    check("its slot is free again", status() == "0/2", status())
+    for o in orphans:
+        if o.poll() is None:
+            o.kill()
 
 
 def stamped(rec, t):
@@ -120,6 +202,7 @@ def resume_reports(tmp, marathon):
 
     session("r1", stamped(quota_error("x1", now - 3600), now - 5 * 3600), reply("y1", now - 3600 + 200))
     (tmp / "qw" / "r1" / "claimed" / "x1").mkdir(parents=True)
+    os.utime(tmp / "qw" / "r1" / "claimed" / "x1", (now - 3600 + 180, now - 3600 + 180))  # fired at reset + 3 min
     line, flags = status("r1")
     check("report: resumed by the watcher, on time", "1 limit hit" in line and "resumed +3 min (watcher)" in line and not flags,
           f"{line} {flags}")
@@ -153,6 +236,16 @@ def resume_reports(tmp, marathon):
     session("r6", reply("z1", now - 60))
     line, flags = status("r3", "r6")
     check("report: a later lead session taking over is not a failure", "took over" in line and not flags, f"{line} {flags}")
+
+    # 2026-11-17: the watcher fired at reset + 3 min, the session woke only 14 h later on a manual Try again.
+    reset7 = now - 20 * 3600
+    session("r7", stamped(quota_error("x7", reset7), reset7 - 3600), reply("y7", reset7 + 14 * 3600))
+    (tmp / "qw" / "r7" / "claimed" / "x7").mkdir(parents=True)
+    os.utime(tmp / "qw" / "r7" / "claimed" / "x7", (reset7 + 180, reset7 + 180))
+    line, flags = status("r7")
+    check("report: a resume long after the watcher fired is not the watcher's, and the missed wake is flagged",
+          "(outside tool or user)" in line and any("did not wake" in f for f in flags) and any("late" in f for f in flags),
+          f"{line} {flags}")
 
     line, flags = status()
     check("report: no limits hit", "0 limits hit" in line and not flags, line)
