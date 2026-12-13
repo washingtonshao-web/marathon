@@ -207,8 +207,10 @@ def previous_model(model: str) -> str:
 
 ROLE_MODEL = role_models()
 # Efforts are marathon's own (high for every Codex worker), not roles.json's defaultEffort.
-MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol": ("codex", ROLE_MODEL["sol"], "high"),
-                 "sol61": ("codex", ROLE_MODEL["sol"], "high"), "luna": ("codex", ROLE_MODEL["luna"], "high"),
+# 2026-12-14 (owner): a Sol worker runs the newest Astra at the effort Sol had (high). "sol", "sol61", "6.2 Sol" and a
+# versioned gpt-N-sol in a STATE or brief all mean Astra high; roles.json's own sol role is left for other tools.
+MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol": ("codex", ROLE_MODEL["astra"], "high"),
+                 "sol61": ("codex", ROLE_MODEL["astra"], "high"), "luna": ("codex", ROLE_MODEL["luna"], "high"),
                  "sonnet": ("claude", "sonnet", ""), "opus": ("claude", "opus", ""), "fable": ("claude", "fable", ""),
                  "haiku": ("claude", "haiku", ""),
                  # Gemini 4 Neon through the Antigravity CLI (agy), on this computer's own Google sign-in.
@@ -225,11 +227,12 @@ SPOKEN.update({"api": "api", "subscription": "subscription", "订阅": "subscrip
 # This PC's order for every project without its own codex_backends; `marathon.py backends <first>` writes it (2026-11-09).
 BACKENDS_FILE = HOME / "codex-backends.txt"
 BACKEND_PRESETS = {"subscription": "subscription,api", "api": "api,subscription"}
-DEFAULT_WORKERS, DEFAULT_FALLBACK = "sol", "astra,sonnet"
+DEFAULT_WORKERS, DEFAULT_FALLBACK = "astra", "astra,sonnet"   # was sol, astra,sonnet: Sol's place is Astra's (2026-12-14)
 # 2026-12-12: workers=auto has no fixed primary: each task goes to the GPT or the Neon worker, whichever subscription
 # would waste more of its weekly quota at the reset (codex_worker.py auto_pick). The chain below lists both; the pick
 # enters it there. 2026-12-13 (owner): the GPT side is GPT-6.3 Astra medium instead of Sol high (faster, fewer
-# regressions in our test, similar ChatGPT quota); Sol becomes the first fallback.
+# regressions in our test, similar ChatGPT quota); Sol becomes the first fallback. 2026-12-14 (owner): every place that
+# named Sol now runs the newest Astra high (MODEL_ALIASES), so the fallback is Astra high, then Sonnet.
 AUTO_WORKERS, AUTO_PAIR = "auto", ("neon", "astra-medium")
 # Run modes the user picks by name (2026-10-19). A profile sets a bundle of keys; any key can be changed afterwards.
 # 2026-11-12: Claude reviews moved to Fable 5.2 high (the owner works with Opus 5.5, so the reviewer is another model).
@@ -249,13 +252,13 @@ PROFILES = {
     "claude": {"name": "All Claude", "about": "Claude only: thin Opus lead, Sonnet workers, Fable gate. Workers stay on Claude quota (~89% of a run's Claude tokens)",
                "keys": {"profile": "claude", "lead_style": "thin", "rotate_at": "300", "workers": "sonnet", "worker_fallback": "opus",
                         "gate": "fable", "astra_wait": "0", "summary_words": "300"}},
-    "codex": {"name": "Codex workers", "about": "default: thin lead (Claude or Codex host), each task to GPT Astra medium or Gemini 4 Neon high, whichever subscription would waste more quota at its reset (Sol high, Astra high, then Sonnet as fallbacks), Fable + Astra gate",
-              "keys": {"profile": "codex", "lead_style": "thin", "rotate_at": "300", "workers": AUTO_WORKERS, "worker_fallback": "sol,astra,sonnet",
+    "codex": {"name": "Codex workers", "about": "default: thin lead (Claude or Codex host), each task to GPT Astra medium or Gemini 4 Neon high, whichever subscription would waste more quota at its reset (Astra high, then Sonnet as fallbacks), Fable + Astra gate",
+              "keys": {"profile": "codex", "lead_style": "thin", "rotate_at": "300", "workers": AUTO_WORKERS, "worker_fallback": "astra,sonnet",
                        "gate": "fable+astra", "astra_wait": "10", "summary_words": "300"}},
     # Gemini 4 Neon high workers on this computer's Google sign-in (agy),
     # falling back to the Codex chain. Gates stay Fable + Astra: neither built the work.
     "gemini": {"name": "Gemini workers", "about": "thin lead, Gemini 4 Neon high workers (your Google subscription through agy) → Sol → Astra → Sonnet, Fable + Astra gate",
-               "keys": {"profile": "gemini", "lead_style": "thin", "rotate_at": "300", "workers": "neon", "worker_fallback": "sol,astra,sonnet",
+               "keys": {"profile": "gemini", "lead_style": "thin", "rotate_at": "300", "workers": "neon", "worker_fallback": "astra,sonnet",
                         "gate": "fable+astra", "astra_wait": "10", "summary_words": "300"}},
 }
 DEFAULT_PROFILE = "codex"
@@ -407,6 +410,13 @@ def resolve_model(name: str) -> tuple[str, str, str]:
     return agent, model, (effort or eff)
 
 
+def worker_name(name: str) -> str:
+    """A worker named as Sol (sol, sol61, gpt-N-sol, as an old STATE or a brief may) runs Astra at Sol's effort, high
+    (owner, 2026-12-14). Ledger rows keep their versioned ids: this applies only when a worker is chosen."""
+    n = (name or "").strip()
+    return "astra" if n.lower() in ("sol", "sol61") or re.fullmatch(r"gpt-\d+(?:\.\d+)?-sol", n.lower()) else n
+
+
 def auto_workers(fm: dict) -> bool:
     return (run_value(fm, "workers") or DEFAULT_WORKERS).strip().lower() == AUTO_WORKERS
 
@@ -424,7 +434,7 @@ def worker_chain(fm: dict) -> list[str]:
         names = [primary] + fallback.split(",")
     out = []
     for n in (x.strip() for x in names if x.strip()):
-        n = "sol" if n.lower() == "sol61" else n  # legacy name in older STATE files
+        n = worker_name(n)  # a Sol worker in an older STATE runs Astra high (2026-12-14)
         resolved = resolve_model(n)
         if resolved not in [resolve_model(x) for x in out]:
             out.append(n)
@@ -436,7 +446,8 @@ def chain_from(fm: dict, explicit_model: str | None = None) -> list[str]:
     chain = worker_chain(fm)
     if not explicit_model:
         return chain
-    role = lambda r: (r[0], model_role(r[1]), r[2])  # gpt-6.1-sol and sol (gpt-6.2-sol) are one step: the sol role
+    explicit_model = worker_name(explicit_model)
+    role = lambda r: (r[0], model_role(r[1]), r[2])  # gpt-6.1-sol and sol are one step: the sol role
     model = role(resolve_model(explicit_model))
     for i, name in enumerate(chain):
         if role(resolve_model(name)) == model:
