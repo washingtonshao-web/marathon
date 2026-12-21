@@ -517,9 +517,12 @@ ruled = dict(RV_ROW, dims=RV_ROW["dims"].replace('"phone": 7.0', '"phone": 6.5')
 vis_k, tab_k = M.review_table(RV, ruled)
 check("reviews: a key set by the lead is marked ruling", "· 1 key ruled" in vis_k[1] and any(l.startswith("phone") and l.endswith("lead ruling") for l in tab_k), (vis_k, tab_k))
 check("reviews: none for a round without reviewer files", M.review_table(RV, dict(RV_ROW, round="7")) == ([], []))
+_opus_id = M.ROLE_MODEL["opus"]
+_opus_label = "Opus " + _opus_id.removeprefix("claude-opus-").replace("-", ".") if _opus_id.startswith("claude-opus-") else "Opus"
+check("Opus workers use the alias across versions", all(M.resolve_model(n) == ("claude", "opus", "") for n in ("Opus", "Opus 5.5", "Opus 5.6", "Opus 6.1")))
 check("model names from ledger, transcripts and reviewer labels",
       [M.model_name(x) for x in ("gpt-6-astra", "gpt-6.1-sol", "claude-opus-5-5", "opus-5.5-xhigh", "astra-high", "sol61", "opus")]
-      == ["GPT-6-Astra", "GPT-6.1-Sol", "Opus 5.5", "Opus 5.5 xhigh", NICE(ASTRA) + " high", NICE(ASTRA), "Opus 5.5"]
+      == ["GPT-6-Astra", "GPT-6.1-Sol", "Opus 5.5", "Opus 5.5 xhigh", NICE(ASTRA) + " high", NICE(ASTRA), _opus_label]
       and M.model_name("claude-fable-5-1", True) == "Claude Fable 5.1")
 WF = "id,started,ended,agent,model,effort,class,status,minutes,note,backend"
 (RV / "audits" / "workers.csv").write_text("\n".join([WF, "A1,x,y,codex,gpt-6-astra,high,data,done,60,,api", "A2,x,y,codex,gpt-6-astra,high,data,partial,30,,api",
@@ -533,7 +536,7 @@ check("models: lead, workers with fallback, sub-agents, gate and confirming revi
     "  1 running · 1 ended, no model recorded", "Codex    API ×3 · Codex subscription ×1",
     "Agents   Opus 5.5 ×2 · Sonnet 5.5 ×1",
     "Gate R1  Opus 5.5 xhigh + Astra high", "Confirm  R1 Opus 5.5 · critical dismissed"], ml)
-check("models: no transcript → the requested lead", M.models_lines(RV, {}, [], None)[0].startswith("Lead     Claude Opus 5.5 (requested"))
+check("models: no transcript → the requested lead", M.models_lines(RV, {}, [], None)[0].startswith(f"Lead     Claude {_opus_label} (requested"))
 check("reviews and models lines fit a phone (≤48 cells)", all(M.width(l) <= 48 for l in vis_rv + tab_rv + ml[:-4] + ml[-3:]),
       [l for l in vis_rv + tab_rv + ml if M.width(l) > 48])
 check("reviews: header columns line up with the numbers", M.width(tab_rv[1].split("used")[0]) + 4 == M.width(tab_rv[2].rsplit("  Astra", 1)[0]), tab_rv[1:3])
@@ -620,7 +623,7 @@ _family = lambda mid: re.sub(r"\d+(?:[.-]\d+)*", "N", mid)   # gpt-6.1-sol -> gp
 _roles = next((json.loads(p.read_text(encoding="utf-8")) for d in Path(M.__file__).resolve().parents if (p := d / "models" / "roles.json").exists()), None)
 check("models: ROLES_FALLBACK has every role of roles.json, same family and effort", _roles is None or
       {k: (_family(r["model"]), r["defaultEffort"]) for k, r in _roles["roles"].items()}
-      == {k: (_family(v[0]), v[1]) for k, v in M.ROLES_FALLBACK.items()}, _roles)
+      == {k: ("claude-opus-N" if v[0] == "opus" else _family(v[0]), v[1]) for k, v in M.ROLES_FALLBACK.items()}, _roles)
 check("models: the role table that is read wins over ROLES_FALLBACK", _roles is None or
       all(M.ROLE_MODEL[k] == r["model"] for k, r in _roles["roles"].items()), M.ROLE_MODEL)
 check("models: legacy Sol requests become one Astra worker", M.worker_chain({"profile": "codex", "workers": "sol61", "worker_fallback": "sol61,astra"}) == ["astra"])
@@ -688,7 +691,7 @@ check("profile=全 Claude sets the Claude bundle and prints the config", "profil
       "gate: fable" in st and "Run config · All Claude" in out and "Claude Sonnet 5.5" in out, out)
 check("a run-config change is logged under Decisions", "run config: " in st)
 out = m("set", Q, "profile=codex", "gate=opus", "summary_words=500")
-check("keys named with a profile override its bundle", "Gate requested: Opus 5.5 xhigh (final adds Astra)" in out and "≤500 words" in out and NICE(ASTRA) + " high" in out, out)
+check("keys named with a profile override its bundle", f"Gate requested: {_opus_label} xhigh (final adds Astra)" in out and "≤500 words" in out and NICE(ASTRA) + " high" in out, out)
 m("set", Q, "gate=everyone", code=1)
 m("set", Q, "astra_wait=soon", code=1)
 m("set", Q, "profile=codex")

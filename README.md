@@ -1,4 +1,4 @@
-# Marathon 1.6.0
+# Marathon 1.6.1
 
 Marathon coordinates multi-hour projects in Claude Code, the Codex CLI or Gemini through the Antigravity CLI. Describe a result, set the scope and let the lead distribute the work. Two fresh reviewers check the same version. You can run every step on one platform.
 

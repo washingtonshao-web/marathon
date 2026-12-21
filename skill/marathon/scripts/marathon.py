@@ -155,7 +155,7 @@ OVERVIEW_GLOBS = [str(root / "*" / "STATE.md") for root in ([Path(os.environ["MA
 # legacy alias read from old STATE files and shown as "sol". ROLES_FALLBACK is the last resort for a copy without
 # roles.json: nothing reads it when the file is there, so its ids may lag a release (2026-12-12).
 ROLES_FALLBACK = {"astra": ("gpt-6.3-astra", "high"), "sol": ("gpt-6.3-astra", "high"), "luna": ("gpt-6-luna", "high"),
-                  "opus": ("claude-opus-5-5", "high"), "sonnet": ("claude-sonnet-5-5", "high"),
+                  "opus": ("opus", "high"), "sonnet": ("claude-sonnet-5-5", "high"),
                   "fable": ("claude-fable-5-2", "high"), "neon": ("gemini-4-neon", "high")}
 
 
@@ -209,6 +209,10 @@ def previous_model(model: str) -> str:
 
 
 ROLE_MODEL = role_models()
+# The CLI follows the opus alias. Use the current catalog for its requested label.
+# A standalone copy without a catalog knows the family only. Historical IDs are parsed by model_name.
+_opus = re.fullmatch(r"claude-opus-(\d+(?:-\d+)?)", ROLE_MODEL["opus"])
+OPUS_NAME = "Opus " + _opus[1].replace("-", ".") if _opus else "Opus"
 # Efforts are marathon's own (high for every Codex worker), not roles.json's defaultEffort.
 # Legacy Sol worker requests use Astra high. Historical ledger entries retain their original model IDs.
 MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol": ("codex", ROLE_MODEL["astra"], "high"),
@@ -219,7 +223,7 @@ MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol": ("codex
                  "neon": ("agy", ROLE_MODEL["neon"], "high")}
 SPOKEN = {"sol61": "sol", "6.1 sol": "sol", "6.1sol": "sol", "gpt-6.1-sol": "sol", "6.1 " + "sonnet": "sol", "sol 6.1": "sol",
           "6.2 sol": "sol", "6.2sol": "sol", "sol 6.2": "sol", "6.2 sonnet": "sol",
-          "gpt-6-astra": "astra", "gpt-6-sol": "sol", "gpt-6-luna": "luna", "sonnet 5.5": "sonnet", "opus 5.5": "opus"}
+          "gpt-6-astra": "astra", "gpt-6-sol": "sol", "gpt-6-luna": "luna", "sonnet 5.5": "sonnet"}
 SPOKEN.update({ROLE_MODEL["sol"]: "sol", ROLE_MODEL["astra"]: "astra", ROLE_MODEL["luna"]: "luna", ROLE_MODEL["neon"]: "neon",
                "neon 4": "neon", "neon4": "neon", "neo": "neon", "gemini": "neon", "gemini 4": "neon", "gemini 4 neon": "neon",
                "gemini-4-neon": "neon", "gemini neon": "neon"})
@@ -242,7 +246,7 @@ SINGLE_PLATFORM = {
 SINGLE_GATES = tuple(f"{r}+{r}" for _, r, _, _ in SINGLE_PLATFORM.values())
 GATES = ("fable+astra", "fable", "sonnet+astra", "opus+astra", "opus") + SINGLE_GATES
 DEFAULT_GATE = "fable+astra"
-GATE_REVIEWER = {"fable": "Fable 5.2 high", "opus": "Opus 5.5 xhigh", "sonnet": "Sonnet 5.5 xhigh"}
+GATE_REVIEWER = {"fable": "Fable 5.2 high", "opus": OPUS_NAME + " xhigh", "sonnet": "Sonnet 5.5 xhigh"}
 
 
 def gate_claude(gate: str) -> str:
@@ -381,11 +385,11 @@ def cmd_backends(a) -> None:
 
 # Display names. Only the Claude names are a table: a GPT or Gemini id is named from its own text (nice_model), so an old
 # ledger id and next month's release both read right with no entry here.
-MODEL_NICE = {"sonnet": "Claude Sonnet 5.5", "opus": "Claude Opus 5.5", "fable": "Claude Fable 5.2", "haiku": "Claude Haiku 5.5"}
+MODEL_NICE = {"sonnet": "Claude Sonnet 5.5", "opus": "Claude " + OPUS_NAME, "fable": "Claude Fable 5.2", "haiku": "Claude Haiku 5.5"}
 
 
 def nice_model(model: str, default: str | None = None) -> str:
-    """'gpt-6.1-sol' -> 'GPT-6.1-Sol', 'gemini-4-neon' -> 'Gemini 4 Neon', 'opus' -> 'Claude Opus 5.5'; any other
+    """'gpt-6.1-sol' -> 'GPT-6.1-Sol', 'gemini-4-neon' -> 'Gemini 4 Neon', 'opus' -> the current Claude Opus name; any other
     text -> default (itself when no default is given)."""
     if model in MODEL_NICE:
         return MODEL_NICE[model]
@@ -429,7 +433,7 @@ def requested_lead(fm: dict) -> str:
     agent = only_agent(fm)
     if agent:
         return {"codex": "Codex", "agy": "Gemini", "claude": "Claude Code"}[agent]
-    return CODEX_LEAD if os.environ.get("CODEX_THREAD_ID") else "Claude Opus 5.5"
+    return CODEX_LEAD if os.environ.get("CODEX_THREAD_ID") else MODEL_NICE["opus"]
 
 
 def run_config(fm: dict, short: bool = False) -> list[str]:
@@ -481,7 +485,7 @@ def resolve_model(name: str) -> tuple[str, str, str]:
         return "codex", n, MODEL_ALIASES[m[1]][2]
     if (m := re.fullmatch(r"gemini-\d+(?:\.\d+)?-(neon)(?:-(low|medium|high|xhigh))?", n)):
         return "agy", n.removesuffix("-" + m[2]) if m[2] else n, m[2] or MODEL_ALIASES[m[1]][2]
-    n = SPOKEN.get(n, n)
+    n = "opus" if re.fullmatch(r"opus \d+(?:\.\d+)?", n) else SPOKEN.get(n, n)
     base, _, effort = n.partition("-")
     if base not in MODEL_ALIASES or effort not in ("", "low", "medium", "high", "xhigh", "max"):
         raise SystemExit(f"unknown worker model '{name}'; use one of {', '.join(MODEL_ALIASES)} (optionally -low/-medium/-high/-xhigh)")
@@ -3513,7 +3517,7 @@ def lead_sessions(fm: dict, include_current: bool = True) -> list[str]:
 
 USAGE_KEYS = ("msgs", "input", "cache_write", "cache_read", "output", "w5", "w1h")
 USAGE_TYPES = ("input", "cache_write", "cache_read", "output")
-USAGE_PRICES = {"opus-5-5": (4, 20, .20), "sonnet-5-5": (2, 10, .20), "opus-5": (5, 25, .50),
+USAGE_PRICES = {"opus-5-6": (4, 20, .20), "opus-5-5": (4, 20, .20), "sonnet-5-5": (2, 10, .20), "opus-5": (5, 25, .50),
                 "sonnet-5": (2, 10, .20), "fable-5-2": (8, 40, .20), "fable-5-1": (10, 50, .25), "haiku-5-5": (.10, .50, .01)}
 
 
@@ -3567,7 +3571,13 @@ def transcript_usage(path: Path, since_utc: dt.datetime | None) -> dict:
 
 def usage_cost(model: str, r: dict) -> dict:
     name = model.removeprefix("claude-")
-    key = next((k for k in sorted(USAGE_PRICES, key=len, reverse=True) if name == k or name.startswith(k + "-")), None)
+    # An unknown minor release must not inherit the list price of the older major model.
+    if name.startswith("opus-"):
+        key = re.sub(r"-\d{8}$", "", name)
+        if key not in USAGE_PRICES:
+            return dict.fromkeys(USAGE_TYPES)
+    else:
+        key = next((k for k in sorted(USAGE_PRICES, key=len, reverse=True) if name == k or name.startswith(k + "-")), None)
     if key is None:
         return dict.fromkeys(USAGE_TYPES)
     pin, pout, pread = USAGE_PRICES[key]

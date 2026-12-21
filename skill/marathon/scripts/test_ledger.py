@@ -143,11 +143,12 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.ledger(True)[1]["part"], "other")
         out = self.probe("""
 r = dict(input=1000000, output=1000000, cache_read=1000000, w5=1000000, w1h=1000000)
-for model, pin, pout, pread in [('opus-5-5',4,20,.2), ('sonnet-5-5',2,10,.2), ('opus-5',5,25,.5),
+for model, pin, pout, pread in [('opus-5-6',4,20,.2), ('opus-5-5',4,20,.2), ('sonnet-5-5',2,10,.2), ('opus-5',5,25,.5),
                                 ('sonnet-5',2,10,.2), ('fable-5-2',8,40,.2), ('fable-5-1',10,50,.25), ('haiku-5-5',.1,.5,.01)]:
     c = m.usage_cost('claude-' + model, r)
     assert c == dict(input=pin, output=pout, cache_read=pread, cache_write=3.25*pin), c
 assert all(v is None for v in m.usage_cost('unpriced-model', r).values())
+assert all(v is None for v in m.usage_cost('claude-opus-5-99', r).values())
 print('price checks passed')
 """)
         self.assertIn("price checks passed", out)

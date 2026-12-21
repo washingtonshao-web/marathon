@@ -1,4 +1,4 @@
-# Marathon 马拉松 1.6.0
+# Marathon 马拉松 1.6.1
 
 把一个需要几小时的项目交给 Claude Code、Codex CLI 或使用 Gemini 的 Antigravity CLI。当前会话负责拆分工作、检查结果和记录进度。交付前，两位未参与制作的评审分别检查同一个版本。只有一个平台的账号也能用。
 
