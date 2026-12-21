@@ -4,7 +4,9 @@ $ErrorActionPreference = 'Stop'
 $pythonCommand = $null
 $pythonArgs = @()
 foreach ($candidate in @('python', 'py', 'python3')) {
-    $command = Get-Command $candidate -ErrorAction SilentlyContinue
+    # Only an executable on PATH can be launched via .Source. Do not scan
+    # PowerShell modules for a missing interpreter on a clean machine.
+    $command = Get-Command -CommandType Application -Name $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $command) { continue }
     $prefix = @()
     if ($candidate -eq 'py') { $prefix = @('-3') }
