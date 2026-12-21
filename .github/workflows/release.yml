@@ -1,0 +1,75 @@
+name: Verify and release Marathon
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: marathon-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Clean installation, scoring and removal
+        run: python tools/verify.py test_clean_install test_package test_worker_profiles
+      - name: Full Windows regressions
+        if: runner.os == 'Windows'
+        run: python tools/verify.py test_ledger test_marathon test_codex_worker test_load_limits test_ask_widget test_quota_watch test_ai_tells test_fact_diff
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ matrix.os }}
+          path: .tmp/*.log
+          include-hidden-files: true
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: installer
+          path: dist/marathon-skill.zip
+          if-no-files-found: error
+  publish:
+    needs: portable
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - name: Release the tested bytes for a new version only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version="$(cat VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag=v"$version"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [ "$latest" = "$tag" ]; then
+            gh release download "$tag" -p marathon-skill.zip -D prior
+            cmp prior/marathon-skill.zip marathon-skill.zip || { echo 'Package changed. Bump VERSION before releasing.'; exit 1; }
+            exit 0
+          fi
+          test "$(printf '%s\n' "$latest" "$tag" | sort -V | tail -1)" = "$tag"
+          sha256sum marathon-skill.zip > SHA256SUMS
+          gh release create "$tag" marathon-skill.zip SHA256SUMS --target "$GITHUB_SHA" --title "Marathon $version" --generate-notes

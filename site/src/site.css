@@ -192,3 +192,6 @@
   .m-doc td, .m-doc th { overflow-wrap: anywhere; }
   .m-nb { max-width: 100%; white-space: normal; }
 }
+
+/* Leave section headings visible below the sticky navigation. */
+.k-section[id], .m-doc h2[id] { scroll-margin-top: 7rem; }

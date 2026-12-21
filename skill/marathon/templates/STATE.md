@@ -13,7 +13,7 @@ last_score:
 ledger_through: 0
 profile: codex
 workers: auto
-worker_fallback: sol,astra,sonnet
+worker_fallback: astra,sonnet
 lead_sessions: 
 rotations: 0
 ask_wait: 10

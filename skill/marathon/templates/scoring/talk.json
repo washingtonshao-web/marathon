@@ -4,8 +4,8 @@
  "keys": [
   {
    "id": "share_ready",
-   "label": "愿意拿给同事看",
-   "full_marks": "评审以同事身份看完：用户会不会明天就拿去讲，不用改",
+   "label": "可直接使用",
+   "full_marks": "目标受众可以按预期使用成品，无需先修改或补充关键信息",
    "weight": 30,
    "floor_pct": 80
   },
@@ -19,28 +19,28 @@
   {
    "id": "voice",
    "label": "口语化",
-   "full_marks": "能直接照着讲：短句，“我们”的口吻；注释少，没有 AI 腔",
+   "full_marks": "措辞、语气和专业程度适合受众和使用场合",
    "weight": 20,
    "floor_pct": 80
   },
   {
    "id": "story",
    "label": "讲述线",
-   "full_marks": "一条线讲下来，听的人跟得上",
+   "full_marks": "叙述条理清楚，重点符合受众的需求",
    "weight": 20,
    "floor_pct": 80
   },
   {
    "id": "slides",
    "label": "页面",
-   "full_marks": "一页一个意思，大字，图比字多",
+   "full_marks": "信息层次清楚，图文适合展示设备和观看距离",
    "weight": 10,
    "floor_pct": 70
   },
   {
    "id": "narration",
    "label": "讲稿与配音",
-   "full_marks": "逐页讲稿，能照着讲；配音由执行者试样本后选定，听起来自然",
+   "full_marks": "讲稿适合口述。如有配音，发音清楚，节奏自然",
    "weight": 10,
    "floor_pct": 70
   }
@@ -48,43 +48,15 @@
  "caps": [
   {
    "id": "notes",
-   "text": "注释过多",
-   "note": "正文每千字超过 7 处“来源 / 截至 / [S12]”；来源放抽屉、脚注或方法页",
+   "text": "注释过多，影响阅读",
+   "note": "只在注释妨碍理解时适用，保留专业要求的引用并说明具体问题",
    "key": "voice",
    "max_pct": 60
-  },
-  {
-   "id": "judgment",
-   "text": "判断格式本身",
-   "note": "概率表、到期日、复核日、“倾向发生 / 不发生”、“判断按……写”；年终报告这类需要时除外",
-   "key": "voice",
-   "max_pct": 60
-  },
-  {
-   "id": "opener",
-   "text": "首屏计数句或讲文档自己的话",
-   "note": "如“12 条判断：6 条倾向发生，4 条……”“本页口径”",
-   "key": "voice",
-   "max_pct": 60
-  },
-  {
-   "id": "tells",
-   "text": "去 AI 味脚本给出的上限",
-   "note": "de-ai scripts/ai_tells.py 的建议（含同一句式重复 3 次以上）；评审证明是误报才可不封顶",
-   "key": "voice",
-   "max_pct": "ai_tells"
-  },
-  {
-   "id": "talkreport",
-   "text": "该讲的做成了报告",
-   "note": "执行摘要 + 编号图表 + 评级卡，没有讲述线",
-   "key": "story",
-   "max_pct": 50
   },
   {
    "id": "missing",
-   "text": "缺了同事一定会问的重要内容",
-   "note": "评审要说出具体缺什么；不按固定板块清单查",
+   "text": "缺少必要信息",
+   "note": "说明受众无法完成的任务以及缺失内容",
    "key": "story",
    "max_pct": 70
   },
@@ -97,13 +69,9 @@
   }
  ],
  "steps": [
-  "评审先冷读：只看用户的原话，以同事身份打开作品，先给 share_ready（愿意拿给同事）打分，再看其他材料",
-  "评审引用 5 句最像机器写的话",
-  "执行者交付前、评审打分时都跑 de-ai scripts/ai_tells.py（旁白加 --spoken），引用结果",
-  "执行者自己试 2–4 个配音样本，挑最自然的；配音好坏算在讲稿 / 旁白的分里",
-  "做到 15–20% 时把预览发给用户看方向（不问分数，默认继续）",
-  "用户的分数低于及格线时，评审通过也不上线：继续干活，发预览只问能不能上线"
+  "先以目标受众身份独立查看成品并评价 share_ready，再核对项目记录。",
+  "用具体证据说明影响使用的问题。文案可借助 de-ai 检查，结论以实际阅读为准。",
+  "在可预览时核对方向。遵守项目的发布权限和用户已给出的反馈。"
  ],
- "source": "marathon default profile",
- "saved": "2026-11-05T03:10:00.000Z"
+ "source": "Marathon public example. Adapt before starting a new project."
 }

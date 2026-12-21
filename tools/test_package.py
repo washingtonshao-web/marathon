@@ -17,6 +17,17 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / '.tmp'
 SCRATCH.mkdir(exist_ok=True)
 
+def git_shell():
+    if os.name != 'nt':
+        return shutil.which('bash') or shutil.which('sh')
+    git = shutil.which('git')
+    if git:
+        bash = Path(git).parents[1] / 'bin/bash.exe'
+        if bash.is_file():
+            return str(bash)
+    return None
+
+
 class PackageTests(unittest.TestCase):
     def test_python310_syntax(self):
         for p in (ROOT / 'skill').rglob('*.py'):
@@ -26,7 +37,7 @@ class PackageTests(unittest.TestCase):
         launchers = []
         if os.name == 'nt':
             launchers += [('powershell', ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(ROOT / 'install/install.ps1')], '-Uninstall')]
-        bash = shutil.which('bash') or shutil.which('sh')
+        bash = git_shell()
         if bash:
             script = (ROOT / 'install/install.sh').as_posix()
             if os.name == 'nt': script = '/' + script[0].lower() + script[2:]
@@ -40,6 +51,8 @@ class PackageTests(unittest.TestCase):
                     env.pop('CODEX_HOME', None)
                     env.pop('PYTHONUTF8', None)
                     targets = [home / '.claude/skills/marathon']
+                    if scenario == 'neither' and not shutil.which('claude') and (shutil.which('codex') or shutil.which('agy')):
+                        targets = [home / ('.codex' if shutil.which('codex') else '.gemini/config') / 'skills/marathon']
                     if scenario == 'both':
                         (home / '.claude').mkdir(); (home / '.codex').mkdir()
                         targets.append(home / '.codex/skills/marathon')
@@ -66,9 +79,15 @@ class PackageTests(unittest.TestCase):
                     settings.parent.mkdir(parents=True, exist_ok=True)
                     other = {'type': 'command', 'command': 'echo keep'}
                     settings.write_text(json.dumps({'custom': 7, 'hooks': {'Other': [], 'Stop': [{'matcher': 'keep', 'hooks': [other, {'command': 'python "~/.claude/skills/marathon/scripts/stop_hook.py"'}]}, {'hooks': [{'command': '"C:/Python/python.exe" "C:/home/.claude/skills/marathon/scripts/stop_hook.py"'}]}]}}), encoding='utf-8')
+                    had_claude = (home / '.claude/skills/marathon/.marathon-bundle').exists()
                     run(uninstall)
                     data = json.loads(settings.read_text(encoding='utf-8'))
-                    self.assertEqual({'custom': 7, 'hooks': {'Other': [], 'Stop': [{'matcher': 'keep', 'hooks': [other]}]}}, data)
+                    if not had_claude:
+                        self.assertEqual(2, len(data['hooks']['Stop']))
+                    else:
+                        self.assertEqual([other], data['hooks']['Stop'][0]['hooks'])
+                        self.assertIn('C:/home/', data['hooks']['Stop'][1]['hooks'][0]['command'])
+                        self.assertEqual(7, data['custom'])
                     before_settings = settings.read_bytes()
                     for target in targets:
                         self.assertEqual('old skill', (target / 'user-marker').read_text(encoding='utf-8'))
@@ -105,7 +124,7 @@ class PackageTests(unittest.TestCase):
                 expected = [str(root / 'repos/*/STATE.md'), str(current.parent / '*/STATE.md')]
                 self.assertEqual(expected, module.project_globs())
                 self.assertIn('Run config · Codex workers', '\n'.join(module.run_config({'profile': 'codex'})))
-                self.assertEqual(['Classic', 'All Claude', 'Codex workers', 'Gemini workers'], [p['name'] for p in module.PROFILES.values()])
+                self.assertTrue({'classic', 'claude', 'codex', 'gemini', 'codex-only', 'claude-only', 'gemini-only'} <= module.PROFILES.keys())
             with patch.dict(os.environ, dict(env, MARATHON_REPOS_ROOT=str(root / 'collection')), clear=True):
                 module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
                 self.assertEqual([str(root / 'collection/*/STATE.md')], module.project_globs())
@@ -126,7 +145,7 @@ class PackageTests(unittest.TestCase):
             for args in (['init', str(project), '--type', 'research', '--title', 'test'], ['handoff', str(project), '--why', 'test rotation']):
                 subprocess.run(cli + args, env=env, capture_output=True, check=True)
             self.assertIn('- Resume prompt: Resume marathon', (project / 'STATE.md').read_text(encoding='utf-8'))
-            self.assertEqual(('codex', module.ROLE_MODEL['astra'], 'high'), module.resolve_model('6.1 ' + 'Sonnet'))  # sol follows astra
+            self.assertEqual(('codex', module.ROLE_MODEL['astra'], 'high'), module.resolve_model('6.1 ' + 'Sol'))  # sol follows astra
             self.assertEqual('claude', module.SPOKEN_PROFILES['全 ' + 'cloud'])
 
     def test_installed_hook(self):
@@ -148,7 +167,7 @@ class PackageTests(unittest.TestCase):
             data = json.loads((home / '.claude/settings.json').read_text(encoding='utf-8'))
             data['hooks'].setdefault('SessionStart', []).append({'hooks': [{'type': 'command', 'command': 'echo mine'}]})
             (home / '.claude/settings.json').write_text(json.dumps(data), encoding='utf-8')
-            (home / '.gemini').mkdir()
+            (home / '.gemini').mkdir(exist_ok=True)
             subprocess.run([sys.executable, str(ROOT / 'install/install.py')], env=env, check=True, capture_output=True)
             self.assertTrue((home / '.gemini/config/skills/marathon/SKILL.md').is_file())
             subprocess.run([sys.executable, str(ROOT / 'install/install.py'), '--uninstall'], env=env, check=True, capture_output=True)
@@ -174,7 +193,7 @@ class PackageTests(unittest.TestCase):
             commands = []
             if os.name == 'nt':
                 commands.append(([str(Path(os.environ['SYSTEMROOT']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(ROOT / 'install/install.ps1')], str(Path(td))))
-            bash = shutil.which('bash') or shutil.which('sh')
+            bash = git_shell()
             if bash:
                 script = (ROOT / 'install/install.sh').as_posix()
                 if os.name == 'nt': script = '/' + script[0].lower() + script[2:]

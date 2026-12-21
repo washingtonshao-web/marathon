@@ -21,9 +21,9 @@ The site verdict is character-weighted over the counted pages and gives a SUGGES
 rubric key (10 = no cap):
   tells > 6/1k, or openers on >= 1/3 of pages -> 4;  tells > 3/1k, openers on any page, or notes > 7/1k -> 6;
   tells > 1.5/1k -> 8.
-It is advisory evidence, not a verdict: a reviewer applies it unless they quote the hits and show they are
-false positives, and a clean count with a dull voice still fails the read-aloud test. Thresholds were set on
-one case (a talk site, owner score 60-65) and must be recalibrated as more user scores arrive.
+These thresholds highlight passages for human review. Adapt them to the audience and genre.
+The numbers do not determine authorship, quality or readiness for publication.
+
 --spoken adds two ear checks per sentence: number runs (3+ numbers read aloud in one sentence, e.g.
 "百分之八十四、六十九、八十五", Chinese integers included) and long sentences (over 40 CJK characters), plus the
 structure of a script (patterns.md D): route signs (先说…再说…最后说, 2+), attribution chains ("作者认为 / 专家提醒",
@@ -37,7 +37,7 @@ median and 10th-90th percentile; features outside the human range are flagged an
 list or endnotes (with or without a heading) and lines in the other language (the English abstract of a Chinese
 paper) are left out, and only features of the paper's language count (no *_en flags on a Chinese paper).
 --make-baseline OUT.json builds that baseline from a folder of human papers (Markdown or text); bodies under 1,500
-CJK characters or 1,500 English words, holdout/ folders and our own drafts (s0-*, ours-*) are skipped and listed.
+CJK characters or 1,500 English words, holdout/ folders and files marked as drafts (s0-*, ours-*) are skipped and listed.
 Exit code 0, except for a missing file, a .docx/.pdf input, or --genre on a folder.
 """
 import argparse
@@ -343,13 +343,13 @@ FLOOR = {"zh": 1500, "en": 750}
 
 def make_baseline(folder: Path, out: Path) -> None:
     """Human-paper baseline, split by language (zh / en): a paper is compared with papers in its own language.
-    Files in a holdout/ folder (blind-comparison controls) and our own drafts (s0-*, ours-*) are skipped."""
+    Files in a holdout/ folder (blind-comparison controls) and files marked as drafts (s0-*, ours-*) are skipped."""
     files = sorted(p for p in folder.rglob("*") if p.suffix.lower() in (".md", ".txt", ".html", ".htm"))
     rows, skipped = {"zh": [], "en": []}, []
     for f in files:
         rel = f.relative_to(folder)
         if "holdout" in rel.parts[:-1] or re.match(r"(?:s0|ours)-", f.name):
-            skipped.append({"file": str(rel), "why": "holdout or our own draft"})
+            skipped.append({"file": str(rel), "why": "holdout or draft"})
             continue
         is_html = f.suffix.lower() in (".html", ".htm")
         raw, lang = paper_text(f.read_text(encoding="utf-8", errors="ignore"), is_html)
@@ -371,7 +371,7 @@ def make_baseline(folder: Path, out: Path) -> None:
 
 
 def genre_cap(flags: int) -> int:
-    """Set on the two human corpora (2026-11): about 90% of published human papers have 3 or fewer flags."""
+    """Suggest a review threshold using the number of outlying features."""
     return 10 if flags <= 3 else 8 if flags <= 5 else 6 if flags <= 7 else 4
 
 

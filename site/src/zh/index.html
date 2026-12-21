@@ -1,14 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
+<meta name="page-type" content="hub">
+<meta name="page-look" content="report">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Marathon：让 Claude Code 和 Codex 把几个小时的项目做完</title>
-<meta name="description" content="Marathon 是一个免费的 Claude Code / OpenAI Codex skill：把要做几个小时的项目交给它，它派多个 worker 并行干活，在关键节点由两个不同的模型评审，一直做到交付，中途不用你说“继续”。">
+<title>Marathon 项目助手</title>
+<meta name="description" content="用 Claude Code、Codex 或 Gemini 把长项目分成小任务，保留进度，在交付前独立复核。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23b4531f'/%3E%3Ctext x='16' y='23' font-family='Segoe UI,Arial' font-size='20' font-weight='700' fill='white' text-anchor='middle'%3EM%3C/text%3E%3C/svg%3E">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Marathon：让 Claude Code 和 Codex 把几个小时的项目做完">
-<meta property="og:description" content="Marathon 是一个免费的 Claude Code / OpenAI Codex skill：把要做几个小时的项目交给它，它派多个 worker 并行干活，在关键节点由两个不同的模型评审，一直做到交付，中途不用你说“继续”。">
+<meta property="og:title" content="Marathon 项目助手">
+<meta property="og:description" content="用 Claude Code、Codex 或 Gemini 把长项目分成小任务，保留进度，在交付前独立复核。">
 <meta property="og:url" content="https://toolkits.falconshire.com/marathon/zh/">
 <meta name="twitter:card" content="summary">
 <link rel="stylesheet" href="kit/v1.css">
@@ -22,10 +24,10 @@
   <section class="m-hero"><div class="k-page m-hero__in">
     <div class="m-hero__text">
       <h1>Marathon 把长项目做到达标</h1>
-      <p class="k-hero__lede">Claude Code 和 Codex 通用的项目技能。</p>
+      <p class="k-hero__lede">Claude Code、Codex 和 Gemini，任选一个就能用。</p>
       <div class="k-verdict m-verdict"><p>两次实测：Claude 每活跃小时的花费减少 <strong>59–72%</strong>；一个卡住的项目切换后三轮内达标。</p></div>
       <div class="m-cta">
-        <a class="k-btn k-btn--primary m-btn-big" href="/marathon-skill.zip" download>下载一键安装包</a>
+        <a class="k-btn k-btn--primary m-btn-big" href="/marathon-skill.zip" download>下载安装包 v{{VERSION}}</a>
         <a class="m-github" href="https://github.com/washingtonshao-web/marathon">GitHub 上查看</a>
       </div>
     </div>
@@ -50,21 +52,21 @@ Next     inventory walk · UI audit</pre>
     </div>
 
     <section class="k-section" id="how">
-      <div class="k-section__head"><h2>你只和一个 lead 说话；worker 干活；交付前两个模型评审</h2></div>
-      <p class="k-prose m-how-intro">它先和你定好目标和评分标准，再派多个 worker 并行干活；第一个完整版本和交付前，各由两个不同的模型独立评审一次；按评审意见改完、核对过就提交、上线。预算先用完的话，停下来给你一份决策备忘。</p>
+      <div class="k-section__head"><h2>你定目标，助手分工，交付前独立复核</h2></div>
+      <p class="k-prose m-how-intro">它先和你定好目标和评分标准，再派多个 worker 并行干活；第一个完整版本和交付前，各由两位评审者独立评审一次；按评审意见改完、核对过再按授权交付。预算先用完的话，停下来给你一份决策备忘。</p>
       <figure class="k-figure m-flow-fig">
         <svg class="m-flow" viewBox="0 0 1000 250" role="img" aria-label="Marathon 的循环：开工、派活、汇报、闸门、修改或交付">
           <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="m-flow__arrow"/></marker></defs>
           <g class="m-flow__step m-flow__step--lead"><rect x="10" y="40" width="170" height="110" rx="6"/><text x="95" y="78">1 开工</text><text x="95" y="104" class="s">最多 5 个问题</text><text x="95" y="124" class="s">默认值已选好 · 定目标</text></g>
           <g class="m-flow__step"><rect x="210" y="40" width="170" height="110" rx="6"/><text x="295" y="78">2 派活</text><text x="295" y="104" class="s">几行任务说明</text><text x="295" y="124" class="s">交给并行的 worker</text></g>
           <g class="m-flow__step"><rect x="410" y="40" width="170" height="110" rx="6"/><text x="495" y="78">3 汇报</text><text x="495" y="104" class="s">每个 worker 交回</text><text x="495" y="124" class="s">一段简短总结</text></g>
-          <g class="m-flow__step"><rect x="610" y="40" width="170" height="110" rx="6"/><text x="695" y="78">4 闸门</text><text x="695" y="104" class="s">Fable + Astra 给同一个</text><text x="695" y="124" class="s">冻结的版本打分</text></g>
+          <g class="m-flow__step"><rect x="610" y="40" width="170" height="110" rx="6"/><text x="695" y="78">4 闸门</text><text x="695" y="104" class="s">两位评审给同一个</text><text x="695" y="124" class="s">冻结的版本打分</text></g>
           <g class="m-flow__step m-flow__step--end"><rect x="810" y="40" width="180" height="110" rx="6"/><text x="900" y="78">5 修改，然后交付</text><text x="900" y="104" class="s">每处修改由 worker 核对</text><text x="900" y="124" class="s">最终评审后上线</text></g>
           <path d="M180 95H205" class="m-flow__line" marker-end="url(#ar)"/><path d="M380 95H405" class="m-flow__line" marker-end="url(#ar)"/><path d="M580 95H605" class="m-flow__line" marker-end="url(#ar)"/><path d="M780 95H805" class="m-flow__line" marker-end="url(#ar)"/>
           <path d="M880 150V205H295V155" class="m-flow__line m-flow__line--back" marker-end="url(#ar)"/>
           <text x="590" y="228" class="m-flow__note">第一次评审后按问题清单修改，worker 逐条核对；交付前再做最终评审</text>
         </svg>
-        <ol class="m-flow-list"><li><b>1 开工</b><span>最多 5 个问题，默认值已选好；定下目标</span></li><li><b>2 派活</b><span>几行任务说明，交给并行的 Codex、Gemini 或 Claude worker</span></li><li><b>3 汇报</b><span>每个 worker 交回一段简短总结（≤300 个英文单词）</span></li><li><b>4 闸门</b><span>Fable 和 Astra 给同一个冻结版本打分：第一个完整版本和交付前各一次</span></li><li><b>5 修改或交付</b><span>按问题清单修改，worker 逐条核对；最终评审没有严重问题：全部改完直接上线，不再评审</span></li></ol>
+        <ol class="m-flow-list"><li><b>1 开工</b><span>最多 5 个问题，默认值已选好；定下目标</span></li><li><b>2 派活</b><span>几行任务说明，交给并行的 Codex、Gemini 或 Claude worker</span></li><li><b>3 汇报</b><span>每个 worker 交回一段简短总结（≤300 个英文单词）</span></li><li><b>4 闸门</b><span>两位评审给同一个冻结版本打分：第一个完整版本和交付前各一次</span></li><li><b>5 修改或交付</b><span>按问题清单修改，worker 逐条核对；最终评审没有严重问题：全部改完经授权后上线，不再评审</span></li></ol>
         <figcaption>lead 只做决定。它需要的一切都在 STATE.md 和章程里，所以上下文被压缩也不会丢，一个项目可以连续跑好几天。</figcaption>
       </figure>
     </section>
@@ -75,7 +77,7 @@ Next     inventory walk · UI audit</pre>
         <div class="m-feat"><dt>只问一次，然后开干</dt><dd>开工时最多 5 个问题，默认值已经选好，点一次确认就行；你不在时，10 分钟后按默认开跑。</dd></div>
         <div class="m-feat"><dt>做完 = 你愿意直接用</dt><dd>开工前写下对标对象、数字目标和及格线，但分数只是最低要求：两位评审都没有严重问题、都说会直接拿去用，才算一次干净的通过。最终评审没有严重问题时，lead 把列出的问题全部改完就交付。</dd></div>
         <div class="m-feat"><dt>并行的 worker</dt><dd>同时派多个 worker（默认的 balanced 模式最多 4 个）写代码、做研究、跑测试、改页面。每个只交回一段简短总结，完整报告存成文件。</dd></div>
-        <div class="m-feat"><dt>双模型评审闸门</dt><dd>Claude Fable 5.2 和 GPT Astra 独立给同一个冻结版本打分，默认一个项目审两次；中间的修改由 worker 按步骤逐条核对，不再另开评审。分歧大时按证据裁决，而不是取平均。</dd></div>
+        <div class="m-feat"><dt>独立复核</dt><dd>两位评审分别给同一个冻结版本打分，默认一个项目审两次；中间的修改由 worker 按步骤逐条核对，不再另开评审。分歧大时按证据裁决，而不是取平均。</dd></div>
         <div class="m-feat"><dt>不用说“继续”</dt><dd>停止 hook 让它一直跑下去，直到满足停止条件：已经交付、预算用完，或者只剩只有你能处理的事。</dd></div>
         <div class="m-feat"><dt>不怕上下文变长</dt><dd>进度存在 STATE.md 里，不靠记忆。每次上下文被压缩后，lead 都重读文件，从停下的地方继续。</dd></div>
         <div class="m-feat"><dt>花费算得清</dt><dd>每个 worker 记一行账；<code>marathon.py usage</code> 按 token 类型和价格算出 Claude 花费，钱花在哪一目了然。</dd></div>
@@ -85,23 +87,17 @@ Next     inventory walk · UI audit</pre>
     </section>
 
     <section class="k-section" id="modes">
-      <div class="k-section__head"><h2>默认 Codex 干活，也可以换成 Gemini 或全用 Claude</h2></div>
+      <div class="k-section__head"><h2>按你已有的账号选模式</h2></div>
       <div class="k-table-wrap m-modes-desktop"><table class="k-table m-modes">
-        <thead><tr><th></th><th>Codex worker 模式（默认）</th><th>Gemini worker 模式</th><th>全 Claude</th></tr></thead>
-        <tbody>
-          <tr><td>lead</td><td colspan="3">你对话的那个会话：Claude Code 里是 Claude Opus，Codex 里是你的 Codex 模型</td></tr>
-          <tr><td>worker</td><td data-label="Codex worker 模式（默认）">GPT Astra medium 或 Gemini 4 Neon high（自动选）→ GPT Sol high → GPT Astra high → Claude Sonnet</td><td data-label="Gemini worker 模式">Gemini 4 Neon high，之后接 Codex 那条链</td><td data-label="全 Claude">Claude Sonnet → Claude Opus</td></tr>
-          <tr><td>评审闸门</td><td data-label="Codex worker 模式（默认）">Fable 5.2 high + Astra high，第一个完整版本和交付前各审一次</td><td data-label="Gemini worker 模式">同左</td><td data-label="全 Claude">Fable，最终评审再加 Astra（没有 Codex 时改为再请一位全新的 Claude 评审，并注明）</td></tr>
-          <tr><td>花谁的额度</td><td data-label="Codex worker 模式（默认）">worker 用你的 ChatGPT/Codex 订阅或你自己的 API key；lead 和 Fable 用 Claude</td><td data-label="Gemini worker 模式">worker 通过 Antigravity CLI 用你的 Google 订阅</td><td data-label="全 Claude">几乎全部用 Claude</td></tr>
-          <tr><td>什么时候选</td><td data-label="Codex worker 模式（默认）">大多数长项目</td><td data-label="Gemini worker 模式">想让 Gemini 来做，或让构建者和两位评审来自三家厂商</td><td data-label="全 Claude">没有 Codex，或任务离不开只有 Claude 才有的工具</td></tr>
-        </tbody>
+        <thead><tr><th>模式</th><th>需要安装</th><th>交付前复核</th></tr></thead>
+        <tbody><tr><td>Claude-only</td><td>Claude Code</td><td>两个独立的 Fable 会话</td></tr><tr><td>Codex-only</td><td>Codex CLI</td><td>两个独立的 Astra 会话</td></tr><tr><td>Gemini-only</td><td>Antigravity CLI (agy)</td><td>两个独立的 Neon 会话</td></tr><tr><td>混合模式</td><td>Claude Code + Codex CLI</td><td>Fable + Astra</td></tr></tbody>
       </table></div>
-      <dl class="m-modes-phone"><div class="m-mode"><dt>lead</dt><dd><span class="m-mode__label">三种模式相同</span>你对话的那个会话：Claude Code 里是 Claude Opus，Codex 里是你的 Codex 模型</dd></div>
-<div class="m-mode"><dt>worker</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>GPT Astra medium 或 Gemini 4 Neon high（自动选）→ GPT Sol high → GPT Astra high → Claude Sonnet</dd><dd><span class="m-mode__label">Gemini worker 模式</span>Gemini 4 Neon high，之后接 Codex 那条链</dd><dd><span class="m-mode__label">全 Claude</span>Claude Sonnet → Claude Opus</dd></div>
-<div class="m-mode"><dt>评审闸门</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>Fable 5.2 high + Astra high，第一个完整版本和交付前各审一次</dd><dd><span class="m-mode__label">Gemini worker 模式</span>同左</dd><dd><span class="m-mode__label">全 Claude</span>Fable，最终评审再加 Astra（没有 Codex 时改为再请一位全新的 Claude 评审，并注明）</dd></div>
-<div class="m-mode"><dt>花谁的额度</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>worker 用你的 ChatGPT/Codex 订阅或你自己的 API key；lead 和 Fable 用 Claude</dd><dd><span class="m-mode__label">Gemini worker 模式</span>worker 通过 Antigravity CLI 用你的 Google 订阅</dd><dd><span class="m-mode__label">全 Claude</span>几乎全部用 Claude</dd></div>
-<div class="m-mode"><dt>什么时候选</dt><dd><span class="m-mode__label">Codex worker 模式（默认）</span>大多数长项目</dd><dd><span class="m-mode__label">Gemini worker 模式</span>想让 Gemini 来做，或让构建者和两位评审来自三家厂商</dd><dd><span class="m-mode__label">全 Claude</span>没有 Codex，或任务离不开只有 Claude 才有的工具</dd></div></dl>
-      <p class="k-prose m-small">随时可以换，直接说就行（“worker 换成 Astra”“改成全 Claude”），从下一个 worker 开始生效。生物类题目如果 Claude 评审不愿意审，可以用 Sonnet + Astra 当闸门。</p>
+      <dl class="m-modes-phone"><div class="m-mode"><dt>Claude-only</dt><dd><span class="m-mode__label">需要安装</span>Claude Code</dd><dd><span class="m-mode__label">交付前复核</span>两个独立的 Fable 会话</dd></div>
+<div class="m-mode"><dt>Codex-only</dt><dd><span class="m-mode__label">需要安装</span>Codex CLI</dd><dd><span class="m-mode__label">交付前复核</span>两个独立的 Astra 会话</dd></div>
+<div class="m-mode"><dt>Gemini-only</dt><dd><span class="m-mode__label">需要安装</span>Antigravity CLI (agy)</dd><dd><span class="m-mode__label">交付前复核</span>两个独立的 Neon 会话</dd></div>
+<div class="m-mode"><dt>混合模式</dt><dd><span class="m-mode__label">需要安装</span>Claude Code + Codex CLI</dd><dd><span class="m-mode__label">交付前复核</span>Fable + Astra</dd></div>
+</dl>
+      <p class="k-prose m-small">只有一个账号时，告诉助手“这个项目只用 Gemini”，或指定 Claude、Codex。单平台模式下，同一个模型分两个新会话独立评审。混合模式默认由两个平台交叉评审。</p>
     </section>
 
     <section class="k-section" id="results">
@@ -136,18 +132,18 @@ Next     inventory walk · UI audit</pre>
 
     <section class="k-section" id="install">
       <div class="k-section__head"><h2>一键安装</h2></div>
-      <p class="m-cta__note">一个 zip 包支持 Windows、macOS、Linux · 免费，MIT 许可 · 需要 Python 3.10+ 和 Claude Code（默认模式还需要 Codex CLI）</p>
+      <p class="m-cta__note">Windows、macOS 和 Linux 通用。需要 Python 3.10 以上版本、Git 和至少一种可用的 AI 命令行工具。</p>
       <ol class="m-steps">
         <li><b>下载</b> <a href="/marathon-skill.zip" download>marathon-skill.zip</a>，解压到任意位置。</li>
-        <li><b>运行安装程序。</b>Windows：双击 <code>install.cmd</code>；macOS / Linux：<code>sh install.sh</code>。它会装到你已有的 Claude Code 和 Codex 里，旧版本会先备份。同时装上配套的小技能 <b>de-ai</b>（去AI味）：评审用它挑出读起来像机器写的文字，你也可以单独说“去AI味”“改成人话”，让它在不改事实的前提下把文字改顺。</li>
-        <li><b>开始一个项目。</b>在 Claude Code 或 Codex 里说“用 marathon 做……”，回答问题，或者直接让它按默认走。</li>
+        <li><b>运行安装程序。</b>Windows 双击 <code>install.cmd</code>，macOS 或 Linux 运行 <code>sh install.sh</code>。安装器会检查本机工具，备份旧版，并保留你已有的 de-ai。</li>
+        <li><b>开始一个项目。</b>在选好的工具里说“用 marathon 做……”，回答问题，或者直接让它按默认走。</li>
       </ol>
       <div class="m-final-cta">
-        <a class="k-btn k-btn--primary m-btn-big" href="/marathon-skill.zip" download>下载一键安装包</a>
+        <a class="k-btn k-btn--primary m-btn-big" href="/marathon-skill.zip" download>下载安装包 v{{VERSION}}</a>
         <a class="k-btn m-btn-big" href="/zh/docs/">看中文文档</a>
       </div>
       <p class="k-prose">想细看每个角色用什么模型和 effort、分数怎么算、什么时候停，见 <a href="/zh/explained/">Marathon 详解</a>。</p>
-      <p class="k-prose m-small">需要：Python 3.10 或更新，以及 Claude Code（Claude 评审一定在这里跑；lead 可以是 Claude Code，也可以是 Codex）。默认模式还需要 OpenAI Codex CLI：登录 ChatGPT，或者在 <code>MARATHON_API_BASE_URL</code> 和 <code>MARATHON_API_KEY</code> 里填你自己的 OpenAI 兼容 key。卸载：Windows 运行安装程序加 <code>-Uninstall</code>，其他系统加 <code>--uninstall</code>。</p>
+      <p class="k-prose m-small">首次使用时，让助手按安装指南检查登录状态和模型权限。卸载时，Windows 使用 <code>install.cmd -Uninstall</code>，其他系统使用 <code>sh install.sh --uninstall</code>。</p>
     </section>
 
     <section class="k-section" id="faq">
@@ -155,8 +151,8 @@ Next     inventory walk · UI audit</pre>
       <div class="m-faq">
         <details><summary>它会不会不问我就花钱或公开发布？</summary><p>不会。付款、公开发布、删除、登录和追加预算一定由你决定；其他事情按开工时你看到的默认值走。</p></details>
         <details><summary>它提问时我不在怎么办？</summary><p>普通问题 10 分钟后按默认值处理（等待时间可以改，也可以设成 0）。必须你定的事会先放着，其他工作照常进行。</p></details>
-        <details><summary>必须同时有 Claude Code 和 Codex 吗？</summary><p>Claude Code 是必需的：Claude 评审一定在这里跑，它也可以当 lead（Codex 也能当 lead）。默认的 Codex worker 模式和 Astra 评审需要 Codex CLI（登录 ChatGPT，或配置你自己的 API key）。全 Claude 模式不需要 Codex，最终评审改为再请一位全新的 Claude 评审，并注明。</p></details>
-        <details><summary>跟写一段很长的提示词有什么不同？</summary><p>长提示词会忘、会跑偏、会停。Marathon 把状态写在文件里，开工前定好目标，交付前由两个独立模型评审，上下文压缩后重读文件，按规则停下，而不是看心情。</p></details>
+        <details><summary>必须同时有 Claude Code 和 Codex 吗？</summary><p>不必。选单平台模式，只要有对应的工具、登录和模型权限就行。使用 Gemini 时安装 Antigravity CLI。</p></details>
+        <details><summary>跟写一段很长的提示词有什么不同？</summary><p>长提示词会忘、会跑偏、会停。Marathon 把状态写在文件里，开工前定好目标，交付前由两位独立评审者评审，上下文压缩后重读文件，按规则停下，而不是看心情。</p></details>
         <details><summary>适合什么样的项目？</summary><p>要花几个小时、做得好不好能评判的：网页应用和业务系统、网页游戏、数据网站和地图集、带数字和结论的研究报告。两分钟能修好的小事不需要它。</p></details>
       </div>
     </section>

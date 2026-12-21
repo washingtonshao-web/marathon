@@ -1,31 +1,37 @@
-# Setup: what this computer needs
+# Setup on a new computer
 
-For the AI that installs or first runs Marathon. Check each item, fix what you can yourself, and ask the user only for what needs their hands: a sign-in, a key, a payment. Never print, log or commit a key.
+Never print, log or commit a key. Do not copy credentials or private configuration from another computer. Honor the selected platform before trying any model. A detected program may still lack a sign-in, quota or access to the particular model.
 
-| Need | Used for | Check | If missing |
-|---|---|---|---|
-| Python 3.10+ and Git | everything | `python --version` (on macOS often `python3`, on Windows also `py -3`), `git --version` | install them; use the launcher that works in every command below |
-| Claude Code, signed in | the Claude reviewer in every mode, and usually the lead | one short reply: `claude -p "reply ok"` | the user runs `claude` and signs in |
-| Codex CLI, signed in to a ChatGPT plan | default-mode workers and the Astra reviewer | `codex --version`, `codex login status` | `npm i -g @openai/codex`, then the user runs `codex login` |
-| or an OpenAI-compatible API in place of that sign-in | the same | both variables below are set | see Keys |
-| Antigravity CLI (`agy`), signed in | Gemini workers only | `agy login --status`, `codex_worker.py agy-accounts` | optional: without it Gemini is simply not used |
-| Node, Playwright, Pillow, Chrome | browser checks, screenshots, contact sheets | `marathon.py preflight --type site` lists what is missing | install the free ones the project needs |
+## Check locally
 
-No Codex and no API key: use Claude mode (`marathon.py set <dir> profile=claude`); the final review then has two Claude reviewers and says so.
+Use Python 3.10 or newer and Git. Run the following from the unzipped folder with the local Python launcher (`python`, `python3` or `py -3`). Replace the example profile with the user's choice.
 
-## Keys
+~~~text
+python install/install.py --check --profile gemini-only
+~~~
 
-Marathon reads two environment variables and stores nothing itself:
+Install with the OS launcher in the top folder or use `python install/install.py --profile gemini-only` to target a single client. The destination alone does not set the project profile. Pass `--profile` again at init. The installer includes Marathon and de-ai. It keeps an existing de-ai by default. Only use `--replace-de-ai` when the user wants the packaged version. For an older or missing companion, assess the writing manually if its checks are unavailable. Restart the host if needed.
 
-- `MARATHON_API_BASE_URL`: the base URL of an OpenAI-compatible Responses endpoint, for example `https://api.openai.com/v1`. No credentials, query or fragment in it.
-- `MARATHON_API_KEY`: the key for that endpoint.
+| Profile | What to check |
+|---|---|
+| codex-only | Codex CLI, ChatGPT sign-in (`codex login status`) or the Responses API variables below. Both reviewers need Astra. |
+| claude-only | Claude Code, its own sign-in and access to the configured workers and Fable reviewers. |
+| gemini-only | Antigravity CLI (`agy`), its local Google sign-in and access to Neon. Use `agy login --status`. |
+| codex | Both Codex and Claude Code. Gemini workers are optional. |
 
-Set both in the user's own environment, then open a new terminal. Windows: `setx MARATHON_API_BASE_URL "https://..."` and `setx MARATHON_API_KEY "<key>"`. macOS / Linux: two `export` lines in the shell profile. Have the user paste the key into their own terminal or settings, not into the chat. With both set, Codex workers and the Astra reviewer use the API first and the ChatGPT sign-in second; `marathon.py backends` shows the order, and `marathon.py backends subscription` puts the sign-in first.
+If the user has only one supported client, select its explicit `-only` profile before initializing the project. If the user chose a platform, check only that platform and the tools needed by the project. Ask the user to complete sign-ins in the appropriate client when required. Keep any authorization for paid use or changes to a machine separate from detection.
 
-Model ids: the scripts carry a default id for each role; `marathon.py config --models` shows the worker chain and `marathon.py config --models --name luna` (or sol, astra, neon) shows one role. To use other ids, write `~/.claude/models/roles.json` (or `~/.codex/models/roles.json`) as `{"roles": {"sol": {"model": "<id>"}, "astra": {"model": "<id>"}}}`.
+## Optional Codex API
 
-## First run
+The API replaces the ChatGPT sign-in for Codex workers. It still needs the Codex CLI and an endpoint supporting the requested models through the Responses API. Provide both in the local environment before launching the host.
 
-1. `python <skill>/scripts/marathon.py preflight --type site` (or game, research; `python3` or `py -3` where that is the launcher) and read what it reports as missing.
-2. Probe only what the project will use, each in under three minutes: one short reply from a Codex worker, one from the reviewer model. A blocked probe counts as not checked, never as available.
-3. Tell the user in one message what works, what is missing and what you need from them, then start.
+- `MARATHON_API_BASE_URL` is a base URL such as `https://api.openai.com/v1`, without credentials, query or fragment.
+- `MARATHON_API_KEY` is the corresponding key. The user enters it privately on this computer.
+
+With both set the default Codex route is API then subscription. Check `marathon.py backends` for the order. If no API is configured, use the local subscription. The tool includes model defaults. A separate roles file is optional. For a custom ID, see `marathon.py config --models --name astra` and use a local `models/roles.json` in the Claude or Codex home with a structure like `{"roles":{"astra":{"model":"<id>"}}}`.
+
+## Before the first run
+
+From the installed Marathon scripts folder, use `python marathon.py preflight --type site --profile gemini-only` with the appropriate type and profile. Site or game work may call for Node, a browser, Playwright or Pillow. A local delivery needs no hosting account. Confirm whether a project-specific tool is actually needed before installing it.
+
+After authorization, check the selected worker and review models with short independent requests. Distinguish a blocked check from a failed launch. Report what worked, what remains unchecked and which missing items prevent this project from proceeding. Never claim the installer established model access.

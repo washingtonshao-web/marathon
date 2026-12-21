@@ -5,7 +5,7 @@ still be in the rewrite, and the rewrite must not add new ones.
 Usage:
     python fact_diff.py before.(md|txt|html) after.(md|txt|html) [--json]
 Exit 0 and "FACTS OK" when nothing changed; exit 1 and a list of what went missing or appeared otherwise.
-A listed change is either restored or named in the report as intended (a typo fixed, a date the owner corrected).
+A listed change is either restored or named in the report as intended (a typo fixed, a corrected date).
 Checks wording-independent facts only: it cannot tell whether "可能" became "已经" (read for that yourself).
 """
 import argparse, collections, html, json, re, sys

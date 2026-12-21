@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.stdout.reconfigure(encoding="utf-8")
+os.environ["GIT_CONFIG_COUNT"] = "0"
 HERE = Path(__file__).resolve().parent
 SCRATCH = HERE.parents[2] / ".tmp"
 SCRATCH.mkdir(exist_ok=True)
@@ -23,8 +24,11 @@ FAKE.write_text(r'''
 import csv, json, os, stat, subprocess, sys, time
 from pathlib import Path
 args = sys.argv[1:]
+if args == ["features", "list"]:
+    print("apps stable true\nmulti_agent stable true")
+    raise SystemExit(0)
 mode = os.environ.get("FAKE_MODE", "ok")
-ASTRA, SOL = os.environ.get("FAKE_ASTRA", "?"), os.environ.get("FAKE_SOL", "?")   # the roles' current ids, from the test
+ASTRA, LUNA = os.environ.get("FAKE_ASTRA", "?"), os.environ.get("FAKE_LUNA", "?")   # the roles' current ids, from the test
 if mode == "timeout-stdin" and ASTRA in args:
     time.sleep(90)
 prompt = sys.stdin.read()
@@ -138,7 +142,7 @@ if mode == "hang-after-done":
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}), flush=True)
     Path(out).write_text("DONE.\nall items met\n", encoding="utf-8")
     time.sleep(90)
-if mode == "limit" or (mode == "astra-limit" and model == ASTRA) or (mode == "sol-limit" and model == SOL):
+if mode == "limit" or (mode == "astra-limit" and model == ASTRA) or (mode == "luna-limit" and model == LUNA):
     print(json.dumps({"type": "error", "message": "You've hit your usage limit."}))
     sys.exit(1)
 if mode in ("empty", "turn-only", "network"):
@@ -196,16 +200,17 @@ if os.name != "nt":
 CODEX_HOME = TMP / "codex-home"
 CODEX_HOME.mkdir()
 (CODEX_HOME / "config.toml").write_text('[mcp_servers.Example]\ncommand="unused"\n', encoding="utf-8")
-ENV = dict(os.environ, CODEX_HOME=str(CODEX_HOME), CODEX_WORKER_EXE=str(CMD), MARATHON_CLAUDE_HOME=str(TMP / "home"), PYTHONIOENCODING="utf-8",
+ENV = dict(os.environ, GIT_CONFIG_COUNT="0", CODEX_HOME=str(CODEX_HOME), CODEX_WORKER_EXE=str(CMD), MARATHON_CLAUDE_HOME=str(TMP / "home"), PYTHONIOENCODING="utf-8",
            MARATHON_REPOS_ROOT=str(TMP / "repos"), MARATHON_OVERVIEW_GLOBS=str(TMP / "repos" / "*"),
            FAKE_LOG=str(TMP / "calls.jsonl"), MARATHON_NO_LOAD_GATE="1",
-           MARATHON_WORKERS_AUTO="sol")   # a new project has workers=auto; these tests are about the Codex side
-ENV.pop("CLAUDE_CODE_SESSION_ID", None)
+           MARATHON_WORKERS_AUTO="astra-medium")   # a new project has workers=auto; these tests are about the Codex side
+for key in ("CLAUDE_CODE_SESSION_ID", "MARATHON_API_BASE_URL", "MARATHON_API_KEY", "MARATHON_CODEX_MCP"):
+    ENV.pop(key, None)
 sys.path.insert(0, str(HERE))
 with patch.dict(os.environ, ENV, clear=True):
-    import marathon as M   # noqa: E402  the role table (roles.json): these tests follow whichever Astra and Sol are current
-ASTRA, SOL, LUNA = (M.ROLE_MODEL[k] for k in ("astra", "sol", "luna"))
-ENV.update(FAKE_ASTRA=ASTRA, FAKE_SOL=SOL)
+    import marathon as M   # noqa: E402  the role table (roles.json): these tests follow whichever Astra and Luna are current
+ASTRA, LUNA = (M.ROLE_MODEL[k] for k in ("astra", "luna"))
+ENV.update(FAKE_ASTRA=ASTRA, FAKE_LUNA=LUNA)
 
 
 def run(script, *args, mode="ok", env=None):
@@ -227,7 +232,7 @@ def check(name, cond, detail=""):
 
 P = TMP / "proj"
 run("marathon.py", "init", P, "--type", "site", "--title", "t", "--anywhere")
-run("marathon.py", "set", P, "workers=sol")   # a new project has workers=auto
+run("marathon.py", "set", P, "workers=luna")   # a new project has workers=auto
 run("marathon.py", "set", P, "codex_backends=subscription")
 with (P / "CHARTER.md").open("a", encoding="utf-8") as f:
     f.write("\nBENCHMARK: none (worker harness test project)\n")  # the first build worker otherwise needs research/benchmark/
@@ -244,35 +249,42 @@ SNAPSHOT = P / ".tmp/gate" / SHA[:7]
 
 out = run("codex_worker.py", "run", P, "--id", "W1", "--brief", P / "brief.md", "--class", "build")
 rows = (P / "audits" / "workers.csv").read_text(encoding="utf-8")
-check("run: DONE line with model and tokens", out.startswith(f"W1 DONE sol ({SOL} high)") and "summary" in out, out)
-check("run: ledger row with usage and thread", "W1," in rows and f",codex,{SOL},high,build,done," in rows and f"thr-{SOL}" in rows
+check("run: DONE line with model and tokens", out.startswith(f"W1 DONE luna ({LUNA} high)") and "summary" in out, out)
+check("run: ledger row with usage and thread", "W1," in rows and f",codex,{LUNA},high,build,done," in rows and f"thr-{LUNA}" in rows
       and ",1000,800,50," in rows, rows)
 call = json.loads((TMP / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-check("run: full access, json, high effort, prompt footer names the project folder",
-      'sandbox_mode="danger-full-access"' in call["args"] and "--json" in call["args"] and "model_reasoning_effort=high" in call["args"]
+check("run: workspace writes, json, high effort, prompt footer names the project folder",
+      'sandbox_mode="workspace-write"' in call["args"] and "--json" in call["args"] and "model_reasoning_effort=high" in call["args"]
       and "The project folder is" in call["prompt"] and ".tmp/reports/W1.full.md" in call["prompt"]
       and "Gemini worker habits" not in call["prompt"], call)
+check("Codex workers disable unused features and local MCPs", "apps" in call["args"]
+      and "multi_agent" in call["args"] and "mcp_servers.Example.enabled=false" in call["args"], call)
 
-out = run("codex_worker.py", "run", P, "--id", "W2", "--brief", P / "brief.md", "--class", "test", mode="sol-limit")
-check("fallback: Sol usage limit → Astra does the job", f"W2 DONE astra ({ASTRA} high)" in out and "after fallback from sol" in out, out)
+out = run("codex_worker.py", "run", P, "--id", "W2", "--brief", P / "brief.md", "--class", "test", mode="luna-limit")
+check("fallback: Luna usage limit → Astra does the job", f"W2 DONE astra ({ASTRA} high)" in out and "after fallback from luna" in out, out)
 
 out = run("codex_worker.py", "run", P, "--id", "W3", "--brief", P / "brief.md", "--class", "build", mode="limit")
 check("fallback: Codex chain exhausted → FALLBACK sonnet for the lead", out.startswith("W3 FALLBACK sonnet"), out)
 rows = (P / "audits" / "workers.csv").read_text(encoding="utf-8")
 check("fallback row is marked fallback", any(l.startswith("W3,") and ",fallback," in l for l in rows.splitlines()), rows)
 
-run("marathon.py", "set", P, "workers=sol", "worker_fallback=sonnet")
+run("marathon.py", "set", P, "workers=luna", "worker_fallback=sonnet")
 out = run("codex_worker.py", "run", P, "--id", "W4", "--brief", P / "brief.md", "--class", "build")
-check("STATE workers=sol is the primary", "W4 DONE sol" in out, out)
+check("STATE workers=luna is the primary", "W4 DONE luna" in out, out)
+
+run("marathon.py", "set", P, "workers=sol", "worker_fallback=sonnet")
+out = run("codex_worker.py", "run", P, "--id", "W4s", "--brief", P / "brief.md", "--class", "build")
+check("legacy sol worker runs Astra high", f"W4s DONE astra ({ASTRA} high)" in out, out)
+run("marathon.py", "set", P, "workers=luna", "worker_fallback=sonnet")
 
 out = run("codex_worker.py", "run", P, "--id", "W5", "--brief", P / "brief.md", "--model", "astra-xhigh", "--class", "gate", "--read-only", "--sha", SHA)
 call = json.loads((TMP / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-check("explicit model effort, full-access gate", "model_reasoning_effort=xhigh" in call["args"] and 'sandbox_mode="danger-full-access"' in call["args"], call)
+check("explicit model effort, read-only gate", "model_reasoning_effort=xhigh" in call["args"] and 'sandbox_mode="read-only"' in call["args"], call)
 
 out = run("codex_worker.py", "steer", P, "--id", "W1", "fix the typo")
 call = json.loads((TMP / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
 rows = (P / "audits" / "workers.csv").read_text(encoding="utf-8")
-check("steer resumes the same thread and adds tokens", "resume" in call["args"] and f"thr-{SOL}" in call["args"]
+check("steer resumes the same thread and adds tokens", "resume" in call["args"] and f"thr-{LUNA}" in call["args"]
       and any(l.startswith("W1,") and ",2000,1600,100," in l for l in rows.splitlines()), (call, rows))
 
 def row(wid):
@@ -300,7 +312,7 @@ check("attempt files survive run, steer and fallback", all((reports / f"{wid}.a{
       for wid, n in (("W1", 1), ("W1", 2), ("W2", 1), ("W2", 2)) for ext in (".md", ".events.jsonl", ".err.txt")))
 check("failed attempt has no promoted summary", not (reports / "W3.md").exists())
 check("successful attempt is promoted exactly", (reports / "W2.md").read_bytes() == (reports / "W2.a2.md").read_bytes())
-check("attempt ends recorded; overall ended absent during fallback", "a1 sol ended" in row("W2")["note"]
+check("attempt ends recorded; overall ended absent during fallback", "a1 luna ended" in row("W2")["note"]
       and "a2 astra ended" in row("W2")["note"] and row("W2")["ended"]
       and all(not r["ended"] for c in calls() if "W2.a2.md" in " ".join(c["args"]) for r in c["rows"] if r["id"] == "W2"))
 old = (reports / "W1.md").read_bytes()
@@ -314,7 +326,7 @@ check("exit nonzero cannot promote even a fresh DONE", "W1 FAILED" in out and (r
 worker("W1")
 check("rerun also increments attempt files", (reports / "W1.a5.md").exists())
 
-# S10: the gate keeps Astra even when the worker chain starts with Sol.
+# S10: the gate keeps Astra even when the worker chain starts with Luna.
 run("marathon.py", "set", P, "profile=codex")
 before = len(calls())
 worker("s10-gate-default", "--class", "gate", mode="limit")
@@ -326,7 +338,7 @@ run("marathon.py", "set", P, "workers=astra")
 worker("s10-astra-state")
 check("S10 STATE Astra worker is respected", row("s10-astra-state")["model"] == ASTRA)
 
-run("marathon.py", "set", P, "workers=astra", "worker_fallback=sol,sonnet", "summary_words=517")
+run("marathon.py", "set", P, "workers=astra", "worker_fallback=luna,sonnet", "summary_words=517")
 for mode in ("timeout-tools", "crash-tools", "timeout-child"):
     before = len(calls())
     out = worker(mode, "--minutes", "0.1", mode=mode)
@@ -349,7 +361,7 @@ else:
 check("timeout kills descendant process", child_dead, child_pid)
 
 out = worker("empty-timeout", "--minutes", "0.1", mode="timeout-empty")
-check("timeout with no events or changes falls back", "DONE sol" in out and row("empty-timeout")["status"] == "done"
+check("timeout with no events or changes falls back", "DONE luna" in out and row("empty-timeout")["status"] == "done"
       and (reports / "empty-timeout.a1.err.txt").exists(), out)
 for mode in ("empty", "network", "timeout-done"):
     out = worker(mode, "--minutes", "0.1", mode=mode)
@@ -365,20 +377,20 @@ call = calls()[-1]
 review = P / "audits/round-3/astra.md"
 check("gate reviews pinned candidate in detached worktree and prints its path", Path(call["cwd"]) == SNAPSHOT
       and call["candidate"] == "pinned candidate" and str(SNAPSHOT) in out
-      and "Review this folder only" in call["prompt"] and "You may run tests and checks" in call["prompt"], out)
+      and "Review this folder only" in call["prompt"] and "You may run read-only checks" in call["prompt"], out)
 check("finalized gate keeps snapshot for other reviewers and persists SHA/read-only", SNAPSHOT.exists()
       and f"sha={SHA}" in row("gate")["note"] and "ro=1" in row("gate")["note"])
 check("gate prints paths/status only, never the full review", len(out.splitlines()) == 2 and "Complete evidence" not in out, out)
 check("--out copies complete gate review", review.exists() and same_review(review, reports / "gate.a1.md")
       and len(review.read_text(encoding="utf-8").split()) > 517 and review.read_text(encoding="utf-8").endswith("VERDICT: FAIL critical=1 major=2\n"), out)
-check("gate footer confines writes to scratch, complete and uncapped", "write only under" in call["prompt"] and ".scratch" in call["prompt"]
+check("gate footer is read-only, complete and uncapped", "Do not write files" in call["prompt"]
       and "complete review" in call["prompt"] and "at most" not in call["prompt"] and ".full.md" not in call["prompt"]
-      and all(k + ":" in call["prompt"] for k in ("REVIEWER", "ARTIFACT", "SCORES", "VERDICT"))
-      and 'sandbox_mode="danger-full-access"' in call["args"], call)
+      and all(k + ":" in call["prompt"] for k in ("REVIEWER", "ARTIFACT", "SCORES", "VERDICT", "USE"))
+      and 'sandbox_mode="read-only"' in call["args"], call)
 old_review = review.read_bytes()
 run("codex_worker.py", "steer", P, "--id", "gate", "failed review", "--out", "audits/round-3/astra.md", mode="fail-done")
 check("failed gate steer preserves output and read-only class", review.read_bytes() == old_review
-      and row("gate")["status"] == "failed" and 'sandbox_mode="danger-full-access"' in calls()[-1]["args"])
+      and row("gate")["status"] == "failed" and 'sandbox_mode="read-only"' in calls()[-1]["args"])
 run("codex_worker.py", "steer", P, "--id", "gate", "complete review", "--out", "audits/round-4/astra.md", mode="gate")
 check("gate steer copies full review to --out", same_review(P / "audits/round-4/astra.md", reports / "gate.a3.md"))
 check("gate output carries the REVIEWER label of the model that ran", "REVIEWER: astra-high" in (P / "audits/round-4/astra.md").read_text(encoding="utf-8"))
@@ -401,13 +413,13 @@ for mode in ("timeout-change", "sibling-change"):
     check(f"{mode}: unrelated tree changes cannot stop fallback", "TIMEOUT" not in out and len(calls()) == before + 2
           and row(mode)["status"] == ("done" if mode == "timeout-change" else "fallback"), out)
 for wid, setting, model, expected in (
-        ("gate-default", "sol,sonnet", "astra", [ASTRA, SOL]),
-        ("gate-sol", "sol,sonnet", "sol", [SOL]),
-        ("gate-outside", "sol,sonnet", "luna", [LUNA]),
-        ("gate-effort", "sol,sonnet", "astra-xhigh", [ASTRA, SOL]),
-        ("gate-interleaved", "sonnet,sol", "astra", [ASTRA, SOL]),
+        ("gate-default", "luna,sonnet", "astra", [ASTRA, LUNA]),
+        ("gate-luna", "luna,sonnet", "luna", [LUNA]),
+        ("gate-outside", "luna,sonnet", "gpt-6-astra", ["gpt-6-astra"]),
+        ("gate-effort", "luna,sonnet", "astra-xhigh", [ASTRA, LUNA]),
+        ("gate-interleaved", "sonnet,luna", "astra", [ASTRA, LUNA]),
         ("gate-single", "", "astra", [ASTRA]),
-        ("gate-claude", "sol,sonnet", "sonnet", [])):
+        ("gate-claude", "luna,sonnet", "sonnet", [])):
     run("marathon.py", "set", P, f"worker_fallback={setting}")
     before = len(calls())
     out = worker(wid, "--class", "gate", "--model", model, mode="limit")
@@ -415,7 +427,7 @@ for wid, setting, model, expected in (
     check(f"{wid}: only authorized forward Codex models, exhausted status failed", models == expected
           and "ASTRA UNAVAILABLE:" in out and "Normal round: score with --astra-pending; final gate: two configured Claude reviewers (the gate's Claude model: Fable by default) with --missing-reason." in out
           and "FALLBACK sonnet" not in out and row(wid)["status"] == "failed" and row(wid)["ended"], out)
-run("marathon.py", "set", P, "worker_fallback=sol,sonnet")
+run("marathon.py", "set", P, "worker_fallback=luna,sonnet")
 for flags, message in (([], "--class"), (["--class", "gate"], "--sha is required"),
                        (["--class", "gate", "--sha", "not-a-commit"], "rev-parse")):
     before = len(calls())
@@ -435,12 +447,14 @@ check("build footer keeps prohibition and STATE summary_words", "Do not commit, 
 run("codex_worker.py", "steer", P, "--id", "ops", "repeat authorized operation")
 check("ops steer preserves ops permission", "never commit or push" in calls()[-1]["prompt"] and "Do not commit, push, publish or deploy" not in calls()[-1]["prompt"])
 before = len(calls())
-out = worker("explicit-sol", "--model", "sol", mode="limit")
-check("explicit Sol never prepends Astra", "FALLBACK sonnet" in out and len(calls()) == before + 1
-      and calls()[-1]["args"][calls()[-1]["args"].index("-m") + 1] == SOL, out)
-before = len(calls())
 out = worker("explicit-luna", "--model", "luna", mode="limit")
+check("explicit Luna never prepends Astra", "FALLBACK sonnet" in out and len(calls()) == before + 1
+      and calls()[-1]["args"][calls()[-1]["args"].index("-m") + 1] == LUNA, out)
+before = len(calls())
+run("marathon.py", "set", P, "worker_fallback=sonnet")
+out = worker("explicit-absent", "--model", "luna", mode="limit")
 check("model absent from chain keeps only Claude fallbacks", "FALLBACK sonnet" in out and len(calls()) == before + 1, out)
+run("marathon.py", "set", P, "worker_fallback=luna,sonnet")
 out = worker("missing-exe", env={"CODEX_WORKER_EXE": str(TMP / "nonexistent.exe")})
 check("launch failure finalizes ledger with attempt ends", row("missing-exe")["status"] == "fallback" and row("missing-exe")["ended"]
       and "a1 astra ended" in row("missing-exe")["note"] and "FileNotFoundError" in row("missing-exe")["note"] and "nonexistent.exe" in row("missing-exe")["note"], out)
@@ -459,7 +473,7 @@ before = len(calls())
 out = worker("no-fallback", mode="limit")
 check("explicitly empty fallback stops after primary", "no-fallback FAILED" in out and row("no-fallback")["ended"]
       and len(calls()) == before + 1, out)
-run("marathon.py", "set", P, "worker_fallback=sol,sonnet")
+run("marathon.py", "set", P, "worker_fallback=luna,sonnet")
 
 out = worker("recovered", "--class", "gate", "--out", "audits/recovered.md", mode="recovered")
 check("successful final status wins over recovered warnings/errors", "recovered DONE" in out and row("recovered")["status"] == "done"
@@ -467,7 +481,7 @@ check("successful final status wins over recovered warnings/errors", "recovered 
 large_brief = P / "large-brief.md"
 large_brief.write_text("Large prompt. " * 12000, encoding="utf-8")
 out = run("codex_worker.py", "run", P, "--id", "blocked-stdin", "--brief", large_brief, "--class", "build", "--minutes", "0.1", mode="timeout-stdin")
-check("blocked stdin remains bounded and silent timeout falls back", "blocked-stdin DONE sol" in out
+check("blocked stdin remains bounded and silent timeout falls back", "blocked-stdin DONE luna" in out
       and "attempt timed out" in (reports / "blocked-stdin.a1.err.txt").read_text(encoding="utf-8"), out)
 for reserved in ("audits/workers.csv", ".tmp/reports/W1.a1.md"):
     before = len(calls())
@@ -529,7 +543,7 @@ out = run("codex_worker.py", "steer", P, "--id", "ask-1", "Shrink the photos to 
 r = row("ask-1")
 check("AS: the answer goes to the same thread and the worker finishes", "Shrink the photos to 1600 px" in calls()[before]["prompt"]
       and "resume" in calls()[before]["args"] and r["status"] == "done" and not scratch.exists(), out)
-gate_prompt = [c["prompt"] for c in calls() if "write only under" in c["prompt"]]
+gate_prompt = [c["prompt"] for c in calls() if "Review this folder only" in c["prompt"]]
 check("AS: a gate reviewer cannot answer ASKING", gate_prompt and all("ASKING" not in p for p in gate_prompt))
 scratch = P / ".tmp/scratch-readonly"
 out = worker("scratch-readonly", env={"FAKE_SCRATCH": str(scratch), "FAKE_READONLY": "1"})
@@ -702,46 +716,54 @@ with patch.object(cw, "snapshot", side_effect=OSError("worktree unavailable")):
 check("snapshot setup failure finalizes gate row", row("gate-exception")["status"] == "failed" and row("gate-exception")["ended"])
 check("all worker footers forbid independent review", all("Do not start an independent review" in c["prompt"] for c in calls()))
 with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[]), patch.object(cw, "store_codex_exes", return_value=[]), \
-        patch.object(cw.shutil, "which", return_value="codex.cmd"):
+        patch.object(cw, "path_codex_exes", return_value=[Path("codex.cmd")]):
     check("Codex discovery supports PATH npm shim", cw.codex_exe() == "codex.cmd")
 newer, older = TMP / "codex-newer.exe", TMP / "codex-older.exe"
 newer.touch(); older.touch(); os.utime(older, (1, 1))
 with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[newer, older]), patch.object(cw, "store_codex_exes", return_value=[]), \
-        patch.object(cw, "path_codex", return_value=None):
-    with patch.object(cw, "codex_version", side_effect=lambda x: (0, 166, 0) if x == older else (0, 163, 0)):
+        patch.object(cw, "path_codex_exes", return_value=[newer, older]):
+    with patch.object(cw, "codex_version", side_effect=lambda x: "0.166.0" if x == older else "0.163.0"):
         check("higher Codex version beats a newer timestamp", cw.codex_exe() == str(older))
-    with patch.object(cw, "codex_version", return_value=()):
+    with patch.object(cw, "codex_version", return_value=""):
         check("unreadable Codex versions fall back to the newest build", cw.codex_exe() == str(newer))
 # 2026-12-12: the newest CLI can be any of the three (desktop bin, Store app, PATH), and only it may offer a new model.
 bin_exe, store_exe, path_exe = (TMP / f"codex-{n}.exe" for n in ("bin", "store", "path"))
 for i, exe in enumerate((bin_exe, store_exe, path_exe)):
     exe.touch(); os.utime(exe, (100 + i, 100 + i))
 with patch.dict(os.environ, {"CODEX_WORKER_EXE": ""}), patch.object(cw.Path, "glob", return_value=[bin_exe]), \
-        patch.object(cw, "store_codex_exes", return_value=[store_exe]), patch.object(cw, "path_codex", return_value=path_exe):
+        patch.object(cw, "store_codex_exes", return_value=[store_exe]), patch.object(cw, "path_codex_exes", return_value=[bin_exe, store_exe, path_exe]):
     for want in (bin_exe, store_exe, path_exe):
-        with patch.object(cw, "codex_version", side_effect=lambda x: (0, 177, 3) if x == want else (0, 171, 0)):
+        with patch.object(cw, "codex_version", side_effect=lambda x: "0.177.3" if x == want else "0.171.0"):
             check(f"highest Codex version wins wherever it is: {want.stem}", cw.codex_exe() == str(want))
-    with patch.object(cw, "codex_version", return_value=(0, 177, 3)):
+    with patch.object(cw, "codex_version", return_value="0.177.3"):
         check("same Codex version: the newer file", cw.codex_exe() == str(path_exe))
         os.utime(bin_exe, (500, 500))
         check("same Codex version: the newer file, also when it is the desktop bin", cw.codex_exe() == str(bin_exe))
-    with patch.object(cw, "codex_version", side_effect=lambda x: () if x == path_exe else (0, 171, 0)):
+    with patch.object(cw, "codex_version", side_effect=lambda x: "" if x == path_exe else "0.171.0"):
         check("a PATH codex that cannot run never beats a working build", cw.codex_exe() in (str(bin_exe), str(store_exe)))
-with patch.dict(os.environ, {"CODEX_WORKER_EXE": str(CMD)}), patch.object(cw, "path_codex", side_effect=AssertionError("looked for codex")):
+with patch.dict(os.environ, {"CODEX_WORKER_EXE": str(CMD)}), patch.object(cw, "path_codex_exes", side_effect=AssertionError("looked for codex")):
     check("CODEX_WORKER_EXE still overrides discovery", cw.codex_exe() == str(CMD))
 npm = TMP / "npm"
 wrapped = npm / "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
 wrapped.parent.mkdir(parents=True); wrapped.touch(); (npm / "codex.cmd").touch(); (npm / "bare").mkdir(); (npm / "bare" / "codex.cmd").touch()
-with patch.object(cw.shutil, "which", return_value=str(npm / "codex.cmd")):
+entry = npm / "node_modules/@openai/codex/bin/codex.js"
+entry.parent.mkdir(parents=True); entry.touch()
+with patch.object(cw.shutil, "which", return_value=str(npm / "codex.cmd")), patch.object(cw, "codex_probe", return_value="x64"):
     check("PATH npm shim is followed to the binary it wraps (Windows)", cw.path_codex() == (wrapped if os.name == "nt" else npm / "codex.cmd"))
 with patch.object(cw.shutil, "which", return_value=str(npm / "bare" / "codex.cmd")):
     check("PATH shim without a wrapped binary is used as it is", cw.path_codex() == npm / "bare" / "codex.cmd")
 with patch.object(cw.shutil, "which", return_value=None):
     check("no codex on PATH", cw.path_codex() is None)
-with patch.object(cw.subprocess, "run", return_value=Mock(stdout="codex-cli 0.166.0-alpha.5.1\n")):
-    check("Codex version parses prereleases", cw.codex_version(newer) == (0, 166, 0))
+with patch.object(cw.subprocess, "run", return_value=Mock(stdout="codex-cli 0.166.0-alpha.5.1\n", returncode=0)):
+    check("Codex version parses prereleases", cw.codex_version(newer) == "0.166.0-alpha.5.1")
 with patch.object(cw.subprocess, "run", side_effect=OSError("broken")):
-    check("broken Codex build has no version", cw.codex_version(newer) == ())
+    check("broken Codex build has no version", cw.codex_version(newer) == "")
+check("Codex prerelease precedence compares numeric components", cw.codex_version_key("0.166.0-alpha.5.9") < cw.codex_version_key("0.166.0-alpha.5.10") < cw.codex_version_key("0.166.0"))
+if os.name == "nt":
+    legacy_shim = npm / "bare" / "codex.cmd"
+    legacy_shim.write_text(r'@echo %LOCALAPPDATA%\OpenAI\Codex\bin', encoding="utf-8")
+    with patch.object(cw, "codex_probe", side_effect=[f"{legacy_shim}\n{npm / 'codex.cmd'}", "x64"]):
+        check("a bin-folder wrapper on PATH cannot hide a later npm CLI", cw.path_codex_exes() == [wrapped])
 word = TMP / "word.md"
 for text, want in (("DONE", "done"), ("DONE.\nx", "done"), ("**DONE.** x", "done"), ("DONE, x", "done"), ("DONE - x", "done"), ("DONE\u2014x", "done"),
                    ("DONE\u3002x", "done"), ("`FAILED`", "failed"), ("# PARTIAL.", "partial"), ("Done: x", "done"), ("", ""), ("Status: DONE", ""),
@@ -917,7 +939,7 @@ check("S8 cross-process owner tears down and cleans", owner_proc.returncode == 0
 
 # Public API: offline same-model backend fallback and then model chain.
 api_env = {"MARATHON_API_BASE_URL": "https://api.example.invalid/v1", "MARATHON_API_KEY": "fake-api-key"}
-run("marathon.py", "set", P, "workers=astra", "worker_fallback=sol61,sonnet", "codex_backends=api,subscription")
+run("marathon.py", "set", P, "workers=astra", "worker_fallback=luna,sonnet", "codex_backends=api,subscription")
 for error in ("401 Unauthorized", "403 forbidden", "429 rate limit", "503 Service unavailable", "connection refused", "timeout"):
     before = len(calls())
     worker("api-error-" + error.split()[0], mode="api-error", env=dict(api_env, FAKE_ERROR=error))
@@ -988,14 +1010,14 @@ cw.m.upsert_worker(P, "s10-legacy-effort", {"agent": "codex", "thread": "legacy-
 run("codex_worker.py", "steer", P, "--id", "s10-legacy-effort", "continue")
 check("S10 model-less steer uses run model and recorded effort", row("s10-legacy-effort")["model"] == ASTRA
       and row("s10-legacy-effort")["effort"] == "high")
-run("marathon.py", "set", P, "workers=" + SOL)
+run("marathon.py", "set", P, "workers=" + LUNA)
 cw.m.upsert_worker(P, "s10-legacy-alias", {"agent": "codex", "thread": "legacy-thread", "class": "build", "effort": "xhigh"})
 run("codex_worker.py", "steer", P, "--id", "s10-legacy-alias", "continue")
-check("S10 model-less steer normalizes full model alias", row("s10-legacy-alias")["model"] == SOL
+check("S10 model-less steer normalizes full model alias", row("s10-legacy-alias")["model"] == LUNA
       and row("s10-legacy-alias")["effort"] == "xhigh")
 
 # S11: a worker lowers its own priority before Codex starts, so Codex and every child inherit below-normal
-# (2026-11-28: laptop's 8 workers ran ~105 processes at Normal, CPU 99%). The worker is started at Normal on purpose,
+# The worker is started at Normal on purpose,
 # whatever this test runs at; MARATHON_NORMAL_PRIORITY=1 is the opt-out for workers that measure fps or timing.
 def priority_tree(wid, extra=None):
     pri = TMP / f"{wid}-pri.json"
@@ -1047,9 +1069,9 @@ check("S12 model-unavailable messages are told apart from limits and other failu
       and not any(cw.MODEL_UNAVAILABLE.search(s) for s in (
           "You've hit your usage limit.", "429 Too Many Requests", "Selected model is at capacity. Please try a different model.",
           "thread/resume failed: no rollout found; the thread does not exist", "401 Unauthorized")))
-nm = {"MARATHON_ROLES_FILE": str(TMP / "roles-next.json"), "FAKE_ASTRA": NEW, "FAKE_SOL": "gpt-9-sol", "FAKE_NO_MODEL": NEW}
+nm = {"MARATHON_ROLES_FILE": str(TMP / "roles-next.json"), "FAKE_ASTRA": NEW, "FAKE_LUNA": "gpt-8-luna", "FAKE_NO_MODEL": NEW}
 pair = lambda c: (c["backend"], c["args"][c["args"].index("-m") + 1])
-run("marathon.py", "set", P, "workers=astra", "worker_fallback=sol,sonnet", "codex_backends=subscription")
+run("marathon.py", "set", P, "workers=astra", "worker_fallback=luna,sonnet", "codex_backends=subscription")
 before = len(calls())
 out = worker("nm-sub", mode="no-model", env=nm)
 r = row("nm-sub")
@@ -1080,7 +1102,7 @@ for n, error in enumerate(("model gpt-9.1-astra is not available for this group"
 before = len(calls())
 out = worker("nm-limit", mode="astra-limit", env=nm)
 check("S12 a usage limit is not a missing model: the chain moves on, no previous id", [pair(c) for c in calls()[before:]]
-      == [("subscription", NEW), ("subscription", "gpt-9-sol")] and " MODEL " not in out and "unavailable on" not in row("nm-limit")["note"], out)
+      == [("subscription", NEW), ("subscription", "gpt-8-luna")] and " MODEL " not in out and "unavailable on" not in row("nm-limit")["note"], out)
 before = len(calls())
 out = worker("nm-none", "--model", "luna", mode="no-model", env=dict(nm, FAKE_NO_MODEL="gpt-8-luna"))
 check("S12 a role with no previous id is not retried", [pair(c)[1] for c in calls()[before:]].count("gpt-8-luna") == 1

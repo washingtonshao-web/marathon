@@ -2,8 +2,8 @@
 
 Read at kickoff. Keep reusable rules here and project-specific observations in the project; keep this file concise (at most 3,000 characters).
 
-- Resume from STATE/CHARTER and the R/Q ledger; keep working, park user-only blockers, ask at decisions, answer directly, keep the link visible. User silent >1 day: status paused (budget is wall time).
-- Trust computed scores, not PASS labels. Keep the cross-model final gate, one grader model, a fix wave after round 1. Targets and scope grow when an improvement is worth it (better.md); report added targets apart from the total. Reviewers >10 points apart twice: ask the user.
+- Resume from STATE/CHARTER and the R/Q ledger; keep working, park user-only blockers, ask at decisions, answer directly, keep the link visible.
+- Trust computed scores, not PASS labels. Use the profile's reviewers in separate fresh sessions and check fixes after round 1. Targets and scope grow when an improvement is worth it (better.md); report added targets apart from the total. Reviewers >10 points apart twice: ask the user.
 - Judge outcomes, not paperwork: a rendered repro per defect; tests use the real UI, check amounts, fail on refusals, cover natural phrasing and the first ten minutes. Sweep defect classes; rerun affected scenarios after rule changes.
 - Release: prove freshness, bundle identity and budgets; build each release from a clean committed tree; verify production logged out; never hand over a repair command.
 - Workers: bounded, on the worker subscription; lead thin. Reports and evidence in .tmp/reports/ (scratch is deleted). Measure usage, poll silent workers every 30 min, steer codex_worker only after it exits.

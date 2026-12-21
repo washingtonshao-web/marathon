@@ -4,8 +4,8 @@
  "keys": [
   {
    "id": "share_ready",
-   "label": "愿意拿给同事看",
-   "full_marks": "评审以同事身份读完：用户会不会直接转给同事，不用改",
+   "label": "可直接使用",
+   "full_marks": "目标受众可以按预期使用成品，无需先修改或补充关键信息",
    "weight": 25,
    "floor_pct": 80
   },
@@ -26,7 +26,7 @@
   {
    "id": "decision_value",
    "label": "有看法",
-   "full_marks": "给出明确看法和理由；概率、到期日只在年终报告这类场合用",
+   "full_marks": "区分事实、估计和建议，让读者能据此完成预定任务",
    "weight": 15,
    "floor_pct": 80
   },
@@ -48,43 +48,22 @@
  "caps": [
   {
    "id": "notes",
-   "text": "注释过多",
-   "note": "正文每千字超过 7 处“来源 / 截至 / [S12]”；来源放抽屉、脚注或方法页",
+   "text": "注释过多，影响阅读",
+   "note": "只在注释妨碍理解时适用，保留专业要求的引用并说明具体问题",
    "key": "presentation",
    "max_pct": 60
-  },
-  {
-   "id": "judgment",
-   "text": "判断格式本身",
-   "note": "概率表、到期日、复核日、“倾向发生 / 不发生”、“判断按……写”；年终报告这类需要时除外",
-   "key": "decision_value",
-   "max_pct": 60
-  },
-  {
-   "id": "opener",
-   "text": "首屏计数句或讲文档自己的话",
-   "note": "如“12 条判断：6 条倾向发生，4 条……”“本页口径”",
-   "key": "presentation",
-   "max_pct": 60
-  },
-  {
-   "id": "tells",
-   "text": "去 AI 味脚本给出的上限",
-   "note": "de-ai scripts/ai_tells.py 的建议（含同一句式重复 3 次以上）；评审证明是误报才可不封顶",
-   "key": "presentation",
-   "max_pct": "ai_tells"
   },
   {
    "id": "missing",
-   "text": "缺了同事一定会问的重要内容",
-   "note": "评审要说出具体缺什么；不按固定板块清单查",
+   "text": "缺少必要信息",
+   "note": "说明受众无法完成的任务以及缺失内容",
    "key": "answers_questions",
    "max_pct": 70
   },
   {
    "id": "evidence",
-   "text": "只列证据，没有自己的建议",
-   "note": "每一节要落到“我建议……因为……”；免责只说一次（2026-11-05）",
+   "text": "结论缺少依据",
+   "note": "指出哪项结论证据不足，以及这会怎样影响决策",
    "key": "decision_value",
    "max_pct": 50
   },
@@ -97,12 +76,9 @@
   }
  ],
  "steps": [
-  "评审先冷读：只看用户的原话，以同事身份打开作品，先给 share_ready（愿意拿给同事）打分，再看其他材料",
-  "评审引用 5 句最像机器写的话",
-  "执行者交付前、评审打分时都跑 de-ai scripts/ai_tells.py（旁白加 --spoken），引用结果",
-  "做到 15–20% 时把预览发给用户看方向（不问分数，默认继续）",
-  "用户的分数低于及格线时，评审通过也不上线：继续干活，发预览只问能不能上线"
+  "先以目标受众身份独立查看成品并评价 share_ready，再核对项目记录。",
+  "用具体证据说明影响使用的问题。文案可借助 de-ai 检查，结论以实际阅读为准。",
+  "在可预览时核对方向。遵守项目的发布权限和用户已给出的反馈。"
  ],
- "source": "marathon default profile",
- "saved": "2026-11-05T02:30:00.000Z"
+ "source": "Marathon public example. Adapt before starting a new project."
 }

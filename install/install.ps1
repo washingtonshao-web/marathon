@@ -1,9 +1,9 @@
 [CmdletBinding()]
-param([switch]$Uninstall)
+param([switch]$Uninstall, [switch]$Check, [string]$Profile, [switch]$ReplaceDeAi)
 $ErrorActionPreference = 'Stop'
 $pythonCommand = $null
 $pythonArgs = @()
-foreach ($candidate in @('python3', 'python', 'py')) {
+foreach ($candidate in @('python', 'py', 'python3')) {
     $command = Get-Command $candidate -ErrorAction SilentlyContinue
     if (-not $command) { continue }
     $prefix = @()
@@ -25,6 +25,10 @@ if (-not $pythonCommand) {
     exit 1
 }
 $script = Join-Path $PSScriptRoot 'install.py'
-if ($Uninstall) { & $pythonCommand @pythonArgs $script --uninstall }
-else { & $pythonCommand @pythonArgs $script }
+$options = @()
+if ($Uninstall) { $options += '--uninstall' }
+if ($Check) { $options += '--check' }
+if ($Profile) { $options += @('--profile', $Profile) }
+if ($ReplaceDeAi) { $options += '--replace-de-ai' }
+& $pythonCommand @pythonArgs $script @options
 exit $LASTEXITCODE

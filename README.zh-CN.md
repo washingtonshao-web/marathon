@@ -1,77 +1,49 @@
-# Marathon
+# Marathon 马拉松 1.6.0
 
-**把要做几个小时的项目交给 AI，Marathon 一直做到达标为止。**
+把一个需要几小时的项目交给 Claude Code、Codex CLI 或使用 Gemini 的 Antigravity CLI。当前会话负责拆分工作、检查结果和记录进度。交付前，两位未参与制作的评审分别检查同一个版本。只有一个平台的账号也能用。
 
-Marathon 是一个免费的 skill，**Claude Code** 和 **OpenAI Codex CLI** 都能用。你描述一个要花几个小时的项目（网页应用、网页游戏、数据网站、带出处的研究报告），你正在对话的会话就成了它的 lead。它先和你定好数字目标，派多个 worker 并行去做，**在关键节点由两个不同的模型评审**，按评审意见改完就上线交付；预算先用完的话，停下来给你一份决策备忘。整个过程不用你说"继续"。
+[下载安装包](https://toolkits.falconshire.com/marathon/marathon-skill.zip) · [GitHub 发行版](https://github.com/washingtonshao-web/marathon/releases/latest) · [中文指南](https://toolkits.falconshire.com/marathon/zh/docs/) · [English](README.md)
 
-[**下载一键安装包**](https://toolkits.falconshire.com/marathon/marathon-skill.zip) · [网站](https://toolkits.falconshire.com/marathon/zh/) · [中文文档](https://toolkits.falconshire.com/marathon/zh/docs/) · [English](README.md)
+## 选哪种模式
 
-```text
-● running · build wave 9 · 47.9 / 57 h
-Progress ████████████░░░░░░░░ 58%
-Targets  14 / 22 met
-Score    73.5 → 76.5 → 77.0   pass 75
-Workers  3 running · GPT Astra medium
-Gate     Fable 5.2 high + GPT Astra high
-```
-<sub>根据一次真实业务系统项目的状态面板简化（预算 57 小时，已用 47.9 小时）。</sub>
+需要 Python 3.10 或更新版本、Git，以及所选模式使用的客户端和模型权限。Marathon 本身免费，调用模型使用你自己的账号额度或已授权的 API 预算。
 
-## 在真实项目上量出来的
-
-| | 结果 |
-|---|---|
-| 把 worker 换成 Codex 后，每活跃小时的 Claude 花费 | 业务系统项目 **−72%**，网页游戏 **−59%** |
-| 一个停在 65.5–67.5 分的项目 | 切换后三轮内达标（76.5，最终 **77.0**；及格线 75） |
-| 盲测重做 6 个已完成任务：GPT-6-Astra worker 对 Claude Opus worker | Codex 一次通过 **5/6**（Opus 3/6）；严重问题 **2 对 8** |
-
-花费按项目自己的对话记录、分 token 类型计价；Codex 用的是订阅，不在数字里。
-
-## 它能做什么
-
-- **只问一次，然后开干。** 开工最多 5 个问题，默认值已选好，点一次确认；你不在时，10 分钟后按默认开跑。
-- **做完 = 你愿意直接用。** 开工前就定好对标对象、数字目标和及格线，但分数只是最低要求：两位评审都没有严重或重要问题、都说会直接拿去用，才算一次干净的通过。
-- **早一点给你看方向。** 预算用到 15–20% 时发一个预览，只问方向对不对；你不回，它就按推荐继续做。
-- **并行 worker。** 同时派多个 worker（默认 balanced 模式最多 4 个）写代码、做研究、测试、打磨；每个交回一段简短总结（≤300 个英文单词），完整报告存成文件。
-- **双模型评审闸门，一个项目审两次。** Claude Fable 5.2 和 GPT Astra 独立给同一个冻结版本打分（评审和主导的 Opus 不是同一个模型），默认在第一个完整版本和交付前各审一次。中间的修改由一个 worker 按原步骤逐条核对，不再另开评审。分歧大时按证据裁决。每份评审先列同事会注意到的问题，按严重程度排；游戏、网站和工具，评审要先上手用一遍再打分。
-- **不用说"继续"。** 停止 hook 让它一直跑，直到满足停止条件。
-- **不怕上下文变长。** 状态存在 `STATE.md`；每次上下文被压缩后，lead 都回去读文件，不靠记忆。
-- **花费算得清。** 每个 worker 一行账，Claude 花费按 token 类型计价。
-- **改完再交付。** 最终评审没有严重问题时，lead 把列出的问题改完、核对过，再上线并核对线上版本，不把遗留清单丢给你。
-- **危险的事从不替你决定。** 登录、付款、公开发布、删除和追加预算，一定等你回答。
-
-## 三种模式
-
-| | Codex worker 模式（默认） | Gemini worker 模式 | 全 Claude |
+| 模式 | 需要的客户端 | 执行任务 | 两次独立评审 |
 |---|---|---|---|
-| worker | GPT Astra medium 或 Gemini 4 Neon high（自动选）→ GPT Sol high → GPT Astra high → Claude Sonnet | Gemini 4 Neon high，之后接 Codex 那条链 | Claude Sonnet → Claude Opus |
-| 评审闸门 | Fable 5.2 high + Astra high | 同左 | Fable，最终评审加 Astra |
-| 额度 | worker 用你的 ChatGPT/Codex 订阅或自己的 API；lead 和 Fable 用 Claude | worker 通过 Antigravity CLI 用你的 Google 订阅 | 几乎全部用 Claude |
+| `codex-only` | Codex CLI | Astra medium，备用 Astra high | 两个独立的 Astra 会话 |
+| `claude-only` | Claude Code | Sonnet，备用 Opus | 两个独立的 Fable 会话 |
+| `gemini-only` | Antigravity CLI（`agy`） | Gemini Neon | 两个独立的 Neon 会话 |
+| `codex`（默认混合模式） | Codex CLI 和 Claude Code | Astra 或可选的 Neon，备用 Astra high 和 Sonnet | Fable 和 Astra 各审一次 |
 
-随时一句话就能换（"worker 换成 Astra"、"改成全 Claude"）。
+名称带 `-only` 的模式只用指定平台。两位评审使用同一模型，分别从空白会话开始，互相看不到对方的判断。缺少所需模型时，评审会等到该模型可用。旧项目的 `claude`、`gemini` 和 `classic` 模式仍然可用，可能调用其他平台。
 
 ## 安装
 
-1. 下载 [marathon-skill.zip](https://toolkits.falconshire.com/marathon/marathon-skill.zip)（或最新的 [release](https://github.com/washingtonshao-web/marathon/releases/latest)）并解压。
-2. Windows：双击 `install.cmd`。macOS / Linux：`sh install.sh`。
-3. 在 Claude Code 或 Codex 里先说：“读一下 Marathon 的安装说明，把这台电脑配好”，再说："用 marathon 做……"
+1. 下载 ZIP，完整解压。
+2. Windows 双击 `install.cmd`。macOS 或 Linux 在解压目录运行 `sh install.sh`。
+3. 打开要用的客户端，对它说“读一下 Marathon 安装说明，检查这个模式的执行模型和评审模型能不能用”。安装器能找到本机程序，账号权限和剩余额度要另行确认。
 
-安装说明（`skill/marathon/references/setup.md`）是写给 AI 看的：每种模式需要哪些登录、API key 放在哪两个环境变量里、每一项怎么检查。Marathon 自己不保存任何 key。
+如果只想装到一个平台，可在解压目录用本机 Python 启动器运行以下命令。第一行只检查环境，第二行只安装到 Gemini 的技能目录。换用其他平台时，把两处模式名一起改掉。
 
-安装程序会一起装上 **de-ai**（去AI味），一个配套的小技能。Marathon 的评审会运行它的 `ai_tells.py`：文字读起来像机器写的，就给“口语化”这一项封顶。它也可以单独用，说“去AI味”“把这页改成人话”或“humanize”就会启动。它先量出问题，比如计数句、每行都有注释、谈论文档本身、套话，以及中英文的 AI 腔句式；然后在不改事实和数字的前提下改写，最后报告改前和改后的数字。不点名就不会加载。
+```text
+python install/install.py --check --profile gemini-only
+python install/install.py --profile gemini-only
+```
 
-需要 Python 3.10+ 和 Claude Code（Claude 评审一定在这里跑；lead 可以是 Claude Code，也可以是 Codex）；默认的 Codex worker 模式和 Astra 评审还需要 Codex CLI。没有 Codex 时，全 Claude 模式在最终评审改请第二位全新的 Claude 评审，并注明。如果 Codex worker 想用 API 而不是 ChatGPT 登录，设置 `MARATHON_API_BASE_URL` 和 `MARATHON_API_KEY`（任何 OpenAI 兼容的 Responses 接口）。卸载：加 `-Uninstall` / `--uninstall` 再运行一次安装程序。
+安装器会备份原有 Marathon，并附带可选的[文案检查工具 de-ai](skill/de-ai/SKILL.md)。如果已经装了 de-ai，默认保留，只有加上 `--replace-de-ai` 才会替换。卸载时运行 `python install/install.py --uninstall --profile gemini-only`，模式名与安装时一致。自动安装的用户可省略 `--profile` 和模式名。
 
-## 仓库结构
+## 试一个项目
 
-| 路径 | 内容 |
-|---|---|
-| `skill/marathon/` | skill 本体：`SKILL.md`、流程文档、模式说明卡、`scripts/marathon.py`、`scripts/codex_worker.py`、测试 |
-| `skill/de-ai/` | 去AI味配套技能：`SKILL.md`、`patterns.md`、`scripts/ai_tells.py` |
-| `install/` | `install.cmd` + `install.ps1`（Windows）、`install.sh`（macOS/Linux） |
-| `docs/` | 中英文文档 |
-| `site/` | toolkits.falconshire.com/marathon/ 上 Marathon 页面的源码（构建时用到一套不在本仓库里的设计组件；发布出去的网页是自包含的） |
-| `tools/make_zip.py` | 生成安装包 |
+例如，在 Gemini 会话里可以这样说。
 
-## 许可
+> 用 Marathon 的 gemini-only 模式做一个本地待办清单。能用键盘操作，刷新页面后保留修改，手机上也能看。请逐项验证，不要公开发布。
 
-MIT。Marathon 适用于 Claude Code 和 OpenAI Codex CLI，并非 Anthropic 或 OpenAI 的产品，与它们没有隶属关系。
+主会话把需求和验收标准写进 `CHARTER.md`，在 `STATE.md` 里记录进度。第一个完整版本和交付前各审一次，发现问题后再验证修改结果。可以随时问进度、要求暂停，或给出项目目录让它接着做。Claude 的自动续跑钩子依赖正在运行的 Claude Code 会话。其他客户端通过项目文件恢复进度。
+
+## 更新与配置
+
+- [安装说明](skill/marathon/references/setup.md)列出了各平台的登录方式、按需安装的工具和 Codex API 设置。使用 API 仍需 Codex CLI。无需原作者的服务器或账号。
+- 1.6 调整了示例评分标准和论文权重。建议先用原版本完成正在评分的项目，再升级。新项目可以选择模板，也可以不选格式，自行定义指标。
+- Claude 压缩上下文前自动补录用户原话的选项默认关闭，允许在项目中保存原话时才设置 `MARATHON_SAVE_PROMPTS=1`。公开交付物应排除私人对话和内部评审记录。
+- [改版流程](skill/marathon/references/revamp.md)使用本地基线、两位独立评审和回退记录，无需额外的 revamp 技能。
+- [源码仓库](https://github.com/washingtonshao-web/marathon)提供离线测试，模型调用使用模拟数据。真实账号能否使用指定模型需要另行验证。

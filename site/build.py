@@ -26,8 +26,8 @@ NAV = {
            ("/zh/animation/", "动画制作"), ("/", "English")],
 }
 FOOT = {
-    "en": f'<a href="{GITHUB}">GitHub</a> · <a href="/docs/">Guide</a> · <a href="/zh/">中文</a> · <a href="/zh/animation/" lang="zh-CN">动画制作</a> · MIT licence · Marathon works with Claude Code and the OpenAI Codex CLI; it is not made by Anthropic or OpenAI.',
-    "zh": f'<a href="{GITHUB}">GitHub</a> · <a href="/zh/explained/">详解</a> · <a href="/zh/docs/">中文文档</a> · <a href="/zh/animation/">动画制作</a> · <a href="/">English</a> · MIT 许可 · Marathon 适用于 Claude Code 和 OpenAI Codex CLI，并非 Anthropic 或 OpenAI 的官方产品。',
+    "en": f'<a href="{GITHUB}">GitHub</a> · <a href="/docs/">Guide</a> · <a href="/zh/">中文</a> · <a href="/zh/animation/" lang="zh-CN">动画制作</a> · MIT licence · Marathon works with Claude Code, Codex and Gemini; it is not made by Anthropic or OpenAI.',
+    "zh": f'<a href="{GITHUB}">GitHub</a> · <a href="/zh/explained/">详解</a> · <a href="/zh/docs/">中文文档</a> · <a href="/zh/animation/">动画制作</a> · <a href="/">English</a> · MIT 许可 · Marathon 适用于 Claude Code、Codex 和 Gemini，并非 Anthropic 或 OpenAI 的官方产品。',
 }
 
 
@@ -47,7 +47,7 @@ def footer(lang):
 
 
 def page(src: Path, lang: str) -> str:
-    html = src.read_text(encoding="utf-8")
+    html = src.read_text(encoding="utf-8").replace("{{VERSION}}", (REPO / "VERSION").read_text().strip())
     css = (SITE / "src" / "site.css").read_text(encoding="utf-8")
     html = html.replace('<link rel="stylesheet" href="site.css">', f"<style>\n{css}</style>")
     jumps = [("how", "怎么运作"), ("modes", "模式"), ("results", "实测"), ("install", "安装"), ("faq", "常见问题")] if lang == "zh" else [("how", "How it works"), ("modes", "Modes"), ("results", "Results"), ("install", "Install"), ("faq", "FAQ")]
@@ -58,6 +58,7 @@ def page(src: Path, lang: str) -> str:
 DOC_SHELL = """<!doctype html>
 <html lang="{lang_attr}">
 <head>
+<meta name="page-type" content="report">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{title}</title>
@@ -156,6 +157,7 @@ def main():
             sys.exit(f"dist/{zname} missing: run {maker} first")
         shutil.copy2(z, OUT / zname)
     r = subprocess.run([sys.executable, str(KIT), str(OUT)], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    if r.returncode: sys.exit(r.stderr or r.stdout)
     print(r.stdout.strip()[-400:], r.stderr.strip()[-400:])
     for p in OUT.rglob("*.html"):  # site-absolute links move under BASE (toolkits.falconshire.com/marathon/...)
         text = p.read_text(encoding="utf-8")

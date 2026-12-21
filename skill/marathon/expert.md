@@ -1,10 +1,10 @@
 # Expert playbook
 
-Before planning, find out how the people who do this job for a living would do it, and use that to ask better questions and set better targets. Reason: the run's questions came from gaps in the request, never from what a professional would ask first (user, 2026-12-07).
+Before planning, examine how practitioners approach the task. Use their process to identify predictable errors and improve the proposed checks.
 
 ## The user's words win
 
-PROMPTS.md comes first. The playbook only fills what the user left open. Where an expert habit differs from what the user asked (scope, style, length, audience, tools, format, order of work), follow the user and record the difference in EXPERT.md. If the expert way looks clearly better, offer it once as a proposal ([better.md](better.md)) with the user's way as the default; never switch on the playbook's authority. Reason: the user does not want expert practice to override their own ideas (2026-12-07).
+Start with the user's requirements in PROMPTS.md. Apply professional conventions only where the brief leaves room for them. Record significant differences in EXPERT.md and raise an alternative if it materially improves the result.
 
 ## Write research/EXPERT.md
 

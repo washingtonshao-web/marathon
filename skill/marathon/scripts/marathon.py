@@ -57,6 +57,9 @@ DEFAULT_PASS_TOTAL, DEFAULT_FLOOR, PLATEAU_GAIN, PLATEAU_ROUNDS = 85.0, 8.0, 3.0
 # A fix is confirmed by a fix check (one worker, FIXED / NOT FIXED per listed problem), not by another gate. Beyond
 # MAX_GATES scored gates a project needs the user's word: `set <dir> max_gates=N`.
 MAX_GATES = 3
+BUDGET_GRACE = 0.2  # finish the current step only
+BIG_LEFT_MB = 1024
+BIG_FILE_MB = 100
 FIX_SHIP = "FIX THEN SHIP"
 # Report-only profiles (paper.json, 2026-11-23): scores, majors, USE and the user's score are reference only; the gate
 # passes on critical = 0 and every G row (init --format paper writes the profile's hard checks as G rows) met. One stop
@@ -151,7 +154,7 @@ OVERVIEW_GLOBS = [str(root / "*" / "STATE.md") for root in ([Path(os.environ["MA
 # change there. 2026-12-07: the version-free name "sol" is the only one shown; "sol61" (named when Sol was 6.1) is a
 # legacy alias read from old STATE files and shown as "sol". ROLES_FALLBACK is the last resort for a copy without
 # roles.json: nothing reads it when the file is there, so its ids may lag a release (2026-12-12).
-ROLES_FALLBACK = {"astra": ("gpt-6.3-astra", "high"), "sol": ("gpt-6.2-sol", "high"), "luna": ("gpt-6-luna", "high"),
+ROLES_FALLBACK = {"astra": ("gpt-6.3-astra", "high"), "sol": ("gpt-6.3-astra", "high"), "luna": ("gpt-6-luna", "high"),
                   "opus": ("claude-opus-5-5", "high"), "sonnet": ("claude-sonnet-5-5", "high"),
                   "fable": ("claude-fable-5-2", "high"), "neon": ("gemini-4-neon", "high")}
 
@@ -207,8 +210,7 @@ def previous_model(model: str) -> str:
 
 ROLE_MODEL = role_models()
 # Efforts are marathon's own (high for every Codex worker), not roles.json's defaultEffort.
-# 2026-12-14 (owner): a Sol worker runs the newest Astra at the effort Sol had (high). "sol", "sol61", "6.2 Sol" and a
-# versioned gpt-N-sol in a STATE or brief all mean Astra high; roles.json's own sol role is left for other tools.
+# Legacy Sol worker requests use Astra high. Historical ledger entries retain their original model IDs.
 MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol": ("codex", ROLE_MODEL["astra"], "high"),
                  "sol61": ("codex", ROLE_MODEL["astra"], "high"), "luna": ("codex", ROLE_MODEL["luna"], "high"),
                  "sonnet": ("claude", "sonnet", ""), "opus": ("claude", "opus", ""), "fable": ("claude", "fable", ""),
@@ -218,7 +220,7 @@ MODEL_ALIASES = {"astra": ("codex", ROLE_MODEL["astra"], "high"), "sol": ("codex
 SPOKEN = {"sol61": "sol", "6.1 sol": "sol", "6.1sol": "sol", "gpt-6.1-sol": "sol", "6.1 " + "sonnet": "sol", "sol 6.1": "sol",
           "6.2 sol": "sol", "6.2sol": "sol", "sol 6.2": "sol", "6.2 sonnet": "sol",
           "gpt-6-astra": "astra", "gpt-6-sol": "sol", "gpt-6-luna": "luna", "sonnet 5.5": "sonnet", "opus 5.5": "opus"}
-SPOKEN.update({ROLE_MODEL["astra"]: "astra", ROLE_MODEL["sol"]: "sol", ROLE_MODEL["luna"]: "luna", ROLE_MODEL["neon"]: "neon",
+SPOKEN.update({ROLE_MODEL["sol"]: "sol", ROLE_MODEL["astra"]: "astra", ROLE_MODEL["luna"]: "luna", ROLE_MODEL["neon"]: "neon",
                "neon 4": "neon", "neon4": "neon", "neo": "neon", "gemini": "neon", "gemini 4": "neon", "gemini 4 neon": "neon",
                "gemini-4-neon": "neon", "gemini neon": "neon"})
 CODEX_BACKENDS = ("subscription", "api")
@@ -228,16 +230,17 @@ SPOKEN.update({"api": "api", "subscription": "subscription", "订阅": "subscrip
 BACKENDS_FILE = HOME / "codex-backends.txt"
 BACKEND_PRESETS = {"subscription": "subscription,api", "api": "api,subscription"}
 DEFAULT_WORKERS, DEFAULT_FALLBACK = "astra", "astra,sonnet"   # was sol, astra,sonnet: Sol's place is Astra's (2026-12-14)
-# 2026-12-12: workers=auto has no fixed primary: each task goes to the GPT or the Neon worker, whichever subscription
-# would waste more of its weekly quota at the reset (codex_worker.py auto_pick). The chain below lists both; the pick
-# enters it there. 2026-12-13 (owner): the GPT side is GPT-6.3 Astra medium instead of Sol high (faster, fewer
-# regressions in our test, similar ChatGPT quota); Sol becomes the first fallback. 2026-12-14 (owner): every place that
-# named Sol now runs the newest Astra high (MODEL_ALIASES), so the fallback is Astra high, then Sonnet.
+# Auto selects between the available subscriptions by unused quota.
 AUTO_WORKERS, AUTO_PAIR = "auto", ("neon", "astra-medium")
-# Run modes the user picks by name (2026-10-19). A profile sets a bundle of keys; any key can be changed afterwards.
-# 2026-11-12: Claude reviews moved to Fable 5.2 high (the owner works with Opus 5.5, so the reviewer is another model).
-# The opus gates stay valid as an explicit choice; every default and profile uses fable.
-GATES = ("fable+astra", "fable", "sonnet+astra", "opus+astra", "opus")
+# Explicit single-platform modes use fresh sessions, including for intermediate reviews.
+# profile -> (agent, reviewer, primary worker, fallback)
+SINGLE_PLATFORM = {
+    "codex-only": ("codex", "astra", "astra-medium", "astra"),
+    "claude-only": ("claude", "fable", "sonnet", "opus"),
+    "gemini-only": ("agy", "neon", "neon", "none"),
+}
+SINGLE_GATES = tuple(f"{r}+{r}" for _, r, _, _ in SINGLE_PLATFORM.values())
+GATES = ("fable+astra", "fable", "sonnet+astra", "opus+astra", "opus") + SINGLE_GATES
 DEFAULT_GATE = "fable+astra"
 GATE_REVIEWER = {"fable": "Fable 5.2 high", "opus": "Opus 5.5 xhigh", "sonnet": "Sonnet 5.5 xhigh"}
 
@@ -249,7 +252,7 @@ PROFILES = {
     "classic": {"name": "Classic", "about": "the lead also does hands-on work; Opus/Sonnet workers; Fable gate (Opus until 2026-11-12), Astra at the final gate. Uses the most Claude quota: workers are ~89% of Claude tokens in a run",
                 "keys": {"profile": "classic", "lead_style": "hands-on", "rotate_at": "0", "workers": "opus", "worker_fallback": "sonnet",
                          "gate": "fable", "astra_wait": "0", "summary_words": "300"}},
-    "claude": {"name": "All Claude", "about": "Claude only: thin Opus lead, Sonnet workers, Fable gate. Workers stay on Claude quota (~89% of a run's Claude tokens)",
+    "claude": {"name": "All Claude", "about": "legacy Sonnet workers, Fable reviews, final adds Astra or a documented second Fable review",
                "keys": {"profile": "claude", "lead_style": "thin", "rotate_at": "300", "workers": "sonnet", "worker_fallback": "opus",
                         "gate": "fable", "astra_wait": "0", "summary_words": "300"}},
     "codex": {"name": "Codex workers", "about": "default: thin lead (Claude or Codex host), each task to GPT Astra medium or Gemini 4 Neon high, whichever subscription would waste more quota at its reset (Astra high, then Sonnet as fallbacks), Fable + Astra gate",
@@ -257,10 +260,17 @@ PROFILES = {
                        "gate": "fable+astra", "astra_wait": "10", "summary_words": "300"}},
     # Gemini 4 Neon high workers on this computer's Google sign-in (agy),
     # falling back to the Codex chain. Gates stay Fable + Astra: neither built the work.
-    "gemini": {"name": "Gemini workers", "about": "thin lead, Gemini 4 Neon high workers (your Google subscription through agy) → Sol → Astra → Sonnet, Fable + Astra gate",
+    "gemini": {"name": "Gemini workers", "about": "thin lead, Gemini 4 Neon high workers (your Google subscription through agy) → Astra → Sonnet, Fable + Astra gate",
                "keys": {"profile": "gemini", "lead_style": "thin", "rotate_at": "300", "workers": "neon", "worker_fallback": "astra,sonnet",
                         "gate": "fable+astra", "astra_wait": "10", "summary_words": "300"}},
 }
+for _profile, (_agent, _reviewer, _worker, _fallback) in SINGLE_PLATFORM.items():
+    PROFILES[_profile] = {
+        "name": _profile.split("-")[0].title() + " only",
+        "about": f"{_worker} workers, two fresh independent reviews ({_reviewer}-a and {_reviewer}-b) every round",
+        "keys": {"profile": _profile, "lead_style": "thin", "rotate_at": "0", "workers": _worker,
+                 "worker_fallback": _fallback, "gate": f"{_reviewer}+{_reviewer}", "astra_wait": "0", "summary_words": "300"},
+    }
 DEFAULT_PROFILE = "codex"
 LEGACY_PROFILE = "classic"
 RUN_KEYS = {"profile", "lead_style", "rotate_at", "workers", "worker_fallback", "gate", "astra_wait", "summary_words", "mode", "codex_backends"}
@@ -279,7 +289,60 @@ def run_value(fm: dict, key: str) -> str:
     if key == "codex_backends":
         return saved_backends() or ("api,subscription" if os.environ.get("MARATHON_API_BASE_URL") and os.environ.get("MARATHON_API_KEY") else DEFAULT_CODEX_BACKENDS)
     prof = PROFILES.get(profile, PROFILES[LEGACY_PROFILE])
-    return prof["keys"].get(key, "")
+    value = prof["keys"].get(key, "")
+    return "" if key == "worker_fallback" and value == "none" else value
+
+
+def only_agent(fm: dict) -> str | None:
+    spec = SINGLE_PLATFORM.get(run_value(fm, "profile"))
+    return spec[0] if spec else None
+
+
+def only_reviewers(fm: dict) -> tuple[str, ...]:
+    spec = SINGLE_PLATFORM.get(run_value(fm, "profile"))
+    return (spec[1] + "-a", spec[1] + "-b") if spec else ()
+
+
+def check_platform(fm: dict, agent: str, model: str = "") -> None:
+    """Validate both the requested runner and the model (including full IDs in the ledger)."""
+    required = only_agent(fm)
+    if not required:
+        return
+    agent = (agent or "").lower().strip()
+    agent = {"gemini": "agy", "gpt": "codex"}.get(agent, agent)
+    if agent != required:
+        raise SystemExit(f"{fm['profile']} requires agent={required}, got {agent or 'no agent'}")
+    if model:
+        name = model.strip().lower()
+        family = next((kind for kind, prefix in (("agy", "gemini-"), ("codex", "gpt-"), ("claude", "claude-"))
+                       if name.startswith(prefix)), None)
+        if not family:
+            family = resolve_model(name)[0]
+        if family != required:
+            raise SystemExit(f"{fm['profile']} does not allow model={model}")
+
+
+def validate_platform(fm: dict) -> None:
+    profile, gate = run_value(fm, "profile"), run_value(fm, "gate")
+    if profile not in PROFILES:
+        raise SystemExit(f"unknown profile {profile!r}; choose one of {', '.join(PROFILES)}")
+    if not only_agent(fm):
+        if gate in SINGLE_GATES:
+            raise SystemExit(f"gate={gate} requires the corresponding single-platform profile")
+        return
+    expected = PROFILES[profile]["keys"]["gate"]
+    if gate != expected:
+        raise SystemExit(f"{profile} requires gate={expected}")
+    if run_value(fm, "astra_wait") != "0" or fm.get("astra_pending"):
+        raise SystemExit(f"{profile} requires both reports each round, without a pending reviewer")
+    if only_agent(fm) != "codex" and fm.get("codex_backends"):
+        raise SystemExit(f"{profile} cannot use codex_backends")
+    if auto_workers(fm):
+        raise SystemExit(f"{profile} cannot use cross-platform workers=auto")
+    for name in [run_value(fm, "workers"), *run_value(fm, "worker_fallback").split(",")]:
+        if name.strip():
+            agent, model, _ = resolve_model(worker_name(name.strip()))
+            check_platform(fm, agent, model)
 
 
 def spoken_backends(value: str) -> str:
@@ -346,6 +409,8 @@ def model_name(name: str, claude_prefix: bool = False) -> str:
     n = (name or "").strip().lower()
     eff = re.search(r"(?:^|-)(low|medium|high|xhigh|max)(?:-|$)", n)
     eff = f" {eff.group(1)}" if eff else ""
+    if re.fullmatch(r"(astra|neon|fable)-[ab]", n):
+        return n.title()
     m = re.match(r"(?:claude-)?(opus|sonnet|haiku|fable)(?:-(\d+)[-.](\d+))?", n)
     if m:
         base = f"{m[1].title()} {m[2]}.{m[3]}" if m[2] else MODEL_NICE[m[1]].removeprefix("Claude ")
@@ -360,19 +425,31 @@ def model_name(name: str, claude_prefix: bool = False) -> str:
     return nice_model(MODEL_ALIASES[base][1], base) + eff if base in MODEL_ALIASES else (name or "?")
 
 
+def requested_lead(fm: dict) -> str:
+    agent = only_agent(fm)
+    if agent:
+        return {"codex": "Codex", "agy": "Gemini", "claude": "Claude Code"}[agent]
+    return CODEX_LEAD if os.environ.get("CODEX_THREAD_ID") else "Claude Opus 5.5"
+
+
 def run_config(fm: dict, short: bool = False) -> list[str]:
     """The run's model and process settings, printed at kickoff, every wave and gate start, and after any change."""
     prof_key = run_value(fm, "profile") or DEFAULT_PROFILE
     prof = PROFILES.get(prof_key, PROFILES[DEFAULT_PROFILE])
     chain = worker_chain(fm)
-    codex_host = bool(os.environ.get("CODEX_THREAD_ID"))
-    lead = CODEX_LEAD if codex_host else "Claude Opus 5.5"
+    agent = only_agent(fm)
+    lead = requested_lead(fm)
+    backends = run_value(fm, "codex_backends") if agent in (None, "codex") else ""
+    backend_note = f" · backends {backends}" if backends else ""
     lead = f"verified {fm['lead_verified']}" if fm.get("lead_verified") else f"requested {lead}"
     thin = run_value(fm, "lead_style") != "hands-on"
     gate = run_value(fm, "gate") or DEFAULT_GATE
     wait = int(run_value(fm, "astra_wait") or 0)
-    gate_txt = GATE_REVIEWER[gate_claude(gate)] + (" + Astra high" if gate.endswith("+astra") else " (final adds Astra)")
-    if gate.endswith("+astra"):
+    if agent:
+        gate_txt = " + ".join(only_reviewers(fm)) + " (two independent sessions every round)"
+    else:
+        gate_txt = GATE_REVIEWER[gate_claude(gate)] + (" + Astra high" if gate.endswith("+astra") else " (final adds Astra)")
+    if not agent and gate.endswith("+astra"):
         gate_txt += f"; Astra late after {wait} min → go on with {gate.split('+')[0].title()}, merge Astra when it lands" if wait else "; always wait for Astra"
     lead_n = len(AUTO_PAIR) if auto_workers(fm) else 1   # auto: the first two are the choice, not a primary and its fallback
     workers = ((f"auto ({' or '.join(describe_model(n) for n in reversed(chain[:lead_n]))}, by quota)" if lead_n > 1 else describe_model(chain[0]))
@@ -382,16 +459,18 @@ def run_config(fm: dict, short: bool = False) -> list[str]:
     if fm.get("handoff_pending"):
         notices.append(f"handoff_pending={fm['handoff_pending']}: start the successor; the current lead remains armed until claim.")
     if short:
-        return [f"⚙ {prof['name']} · lead {lead}{' thin' if thin else ' hands-on'} · workers requested {workers} · backends {run_value(fm, 'codex_backends')} · gate requested {gate_txt.split(';')[0]}"
+        return [f"⚙ {prof['name']} · lead {lead}{' thin' if thin else ' hands-on'} · workers requested {workers}{backend_note} · gate requested {gate_txt.split(';')[0]}"
                 + (" · " + " · ".join(notices) if notices else "")]
     # rotate_at is legacy: a Claude lead no longer moves to a fresh session by itself (references/rotation.md, 2026-11-17)
-    rotation = ("Codex checkpoint: handoff --save-only" if codex_host else
+    checkpoint = agent in ("agy", "codex") or (not agent and os.environ.get("CODEX_THREAD_ID"))
+    checkpoint_host = "Gemini" if agent == "agy" else "Codex"
+    rotation = (f"{checkpoint_host} checkpoint: handoff --save-only" if checkpoint else
                 f"one session: Claude Code compacts it, marathon's hooks re-anchor it; Handoff block kept current past "
                 f"{_hook_module().ANCHOR_MIN_K}k")
     return notices + [f"Run config · {prof['name']} (profile {prof_key})",
             f"- Lead: {lead}; {'thin' if thin else 'hands-on'}; {rotation}",
             f"- Workers requested: {workers}; summaries ≤{run_value(fm, 'summary_words') or 300} words",
-            f"- Gate requested: {gate_txt}", f"- Codex backends: {run_value(fm, 'codex_backends')}", f"- Mode: {fm.get('mode', 'balanced')}"]
+            f"- Gate requested: {gate_txt}", *([f"- Codex backends: {backends}"] if backends else []), f"- Mode: {fm.get('mode', 'balanced')}"]
 
 
 def resolve_model(name: str) -> tuple[str, str, str]:
@@ -412,7 +491,7 @@ def resolve_model(name: str) -> tuple[str, str, str]:
 
 def worker_name(name: str) -> str:
     """A worker named as Sol (sol, sol61, gpt-N-sol, as an old STATE or a brief may) runs Astra at Sol's effort, high
-    (owner, 2026-12-14). Ledger rows keep their versioned ids: this applies only when a worker is chosen."""
+    by default. Ledger rows keep their versioned ids: this applies only when a worker is chosen."""
     n = (name or "").strip()
     return "astra" if n.lower() in ("sol", "sol61") or re.fullmatch(r"gpt-\d+(?:\.\d+)?-sol", n.lower()) else n
 
@@ -424,12 +503,13 @@ def auto_workers(fm: dict) -> bool:
 def worker_chain(fm: dict) -> list[str]:
     """Primary worker model first, then the fallbacks, as STATE says (defaults when unset). workers=auto: Neon, Astra medium,
     then the fallbacks; a task's pick enters this chain at its own place (chain_from), so Neon keeps Astra behind it."""
+    validate_platform(fm)
     primary = run_value(fm, "workers") or DEFAULT_WORKERS
     fallback = run_value(fm, "worker_fallback")
     if auto_workers(fm):
         names = list(AUTO_PAIR) + fallback.split(",")
     else:
-        if "worker_fallback" not in fm and resolve_model(primary)[0] == "agy":   # "workers 换成 Neon" keeps the Codex chain behind it
+        if not only_agent(fm) and "worker_fallback" not in fm and resolve_model(primary)[0] == "agy":   # "workers 换成 Neon" keeps the Codex chain behind it
             fallback = PROFILES["gemini"]["keys"]["worker_fallback"]
         names = [primary] + fallback.split(",")
     out = []
@@ -447,6 +527,8 @@ def chain_from(fm: dict, explicit_model: str | None = None) -> list[str]:
     if not explicit_model:
         return chain
     explicit_model = worker_name(explicit_model)
+    if only_agent(fm):
+        check_platform(fm, *resolve_model(explicit_model)[:2])
     role = lambda r: (r[0], model_role(r[1]), r[2])  # gpt-6.1-sol and sol are one step: the sol role
     model = role(resolve_model(explicit_model))
     for i, name in enumerate(chain):
@@ -535,6 +617,7 @@ def read_state(d: Path) -> tuple[dict, str]:
     if fm.get("profile") == "codex-lead":
         fm["profile"] = "codex"
         print("profile codex-lead is now codex (same worker and gate settings)", file=sys.stderr)
+    validate_platform(fm)
     return fm, body
 
 
@@ -625,9 +708,11 @@ def reg_path() -> Path | None:
 
 
 def claim(d: Path, new_run: bool) -> str:
+    fm, body = read_state(d)
+    if only_agent(fm) in ("codex", "agy"):
+        return f"{requested_lead(fm)} lead: save checkpoints with handoff --save-only"
     p = reg_path()
     if not p:
-        fm, body = read_state(d)
         if fm.pop("lead_verified", None):
             write_state(d, fm, body)
         return "no CLAUDE_CODE_SESSION_ID in the environment: auto-continue not registered"
@@ -714,6 +799,8 @@ def hm(t: float) -> str:
 
 def resume_status(fm: dict) -> tuple[str, list[str]]:
     """(Resume line for the visual block, flags): watchers armed and how the last usage-limit stop ended."""
+    if only_agent(fm) in ("codex", "agy"):
+        return f"{requested_lead(fm)}: checkpoint with handoff --save-only", []
     sids = lead_sessions(fm, include_current=False)
     current = os.environ.get("CLAUDE_CODE_SESSION_ID")
     sid = current if current in sids else (sids[-1] if sids else None)
@@ -817,17 +904,29 @@ def registry_info(d: Path) -> dict | None:
 
 
 REVAMP_GITIGNORE = ["deploy/*/out/", "revamp/baseline/full/", "revamp/baseline/live-copy/"]
-REVAMP_ROWS = [  # revamp skill: a revamp is judged against the user's own requirements, scores are reference only
+REVAMP_ROWS = [
     ("Scorecard: revamp/INTENT.md lists the user's requirements (R lines, in their words) and 3-5 quality points from "
      "the profile, written before the build", "written", "revamp/INTENT.md ## Scorecard"),
     ("Blind review: every reviewer finds every one of the user's requirements (R lines) met and would use the new "
-     "version as it is", "PASS", "revamp.py blind → revamp/review-<n>.md"),
-    ("Old version frozen: pages tag <slug>-pre-revamp-<yymmdd> and the live release archived", "done",
-     "revamp/freeze.json (revamp.py freeze)")]
+     "version as it is", "PASS", "record the independent verdicts in revamp/review-<n>.md"),
+    ("Old version frozen: archive the original, identify its version and verify a rollback path", "done",
+     "revamp/freeze.json (version, SHA-256, backup path and restore steps)")]
 REVAMP_STOP_ZH = ("盲评通过（revamp/review-<n>.md 为 PASS）且严重问题为 0 就交付；否则评审总分（只作参考）比上一轮涨不到 10 分"
                   "（满分 100），或用满 max_rounds 轮（默认 3 轮，最终评审也算在内）就停，交付最好的一版并列出未满足的评分卡条目")
-REVAMP_PARKED = ("- Go live (revamp, must-decide): after FINAL PASS publish the preview (revamp.py preview) and ask only "
-                 "「回复「上线」即替换旧版并删除预览站（预览站会先归档）」; never ask for a score")
+REVAMP_PARKED = (f"- Go live (revamp, must-decide): after {RO_DONE} show a local preview and ask for approval before "
+                 "replacing the original. Never publish a preview by default and never ask for a score.")
+REVAMP_GUIDE = """
+## Revamp procedure
+1. Before editing, save a read-only copy of the original in revamp/baseline/full/ or separate storage. Capture the
+   current live release if different. Record its location, version, SHA-256 and tested restore steps in revamp/freeze.json.
+2. In revamp/INTENT.md write a Scorecard with numbered requirements and quality checks. Record baseline measurements.
+3. Render the candidate locally. Give each reviewer the same frozen comparison with neutral A/B labels in randomized
+   order, the scorecard and evidence. Withhold the version key and the other reviewer's verdict until both report.
+4. Reveal the key and record each verdict, requirement failures and the decision in revamp/review-<n>.md. Mark PASS
+   only when both would use the candidate as is and all requirements are met.
+5. Check the final local preview against the reviewed version. Keep the original available for rollback. Follow
+   the go-live rule above. After authorized replacement, verify the delivered version and record its location.
+"""
 
 
 def revamp_profile(p: dict) -> dict:
@@ -850,15 +949,15 @@ def revamp_charter(ch: str, go_quote: str | None) -> str:
         last = list(re.finditer(r"(?m)^\| G\d+ \|.*\n", ch))[-1]
         ch = ch[:last.end()] + new + ch[last.end():]
     line = (f"Revamp: go-live pre-authorized by the user (\"{go_quote}\"); judged against revamp/INTENT.md's scorecard in "
-            "one blind review, scores are reference only" if go_quote else
+            "one blind comparison by two independent reviewers, scores are reference only" if go_quote else
             "Revamp: go-live hold (the user's go-live words only); judged against revamp/INTENT.md's scorecard in "
-            "one blind review, scores are reference only")
+            "one blind comparison by two independent reviewers, scores are reference only")
     ch = re.sub(r"(?m)^(Format: [^\n]*\n)", lambda m_: m_.group(1) + line + "\n", ch, count=1)
-    dont = (f"- Go-live pre-authorized (\"{go_quote}\"): run revamp.py golive once FINAL PASS holds and every revamp G row is ✅; "
+    dont = (f"- Go-live pre-authorized (\"{go_quote}\"): replace the original once {RO_DONE} holds and every revamp G row is ✅; "
             "nothing goes to the live slug before that" if go_quote else
-            "- No publish to the live slug before the user's go-live words (上线 / go live): the preview goes to <slug>-next; "
+            "- No publish to the live slug before the user's go-live words (上线 / go live): keep the preview local; "
             "never ask the user for a score")
-    return ch.replace("## Rejected options and don'ts\n-\n", f"## Rejected options and don'ts\n{dont}\n", 1)
+    return ch.replace("## Rejected options and don'ts\n-\n", f"## Rejected options and don'ts\n{dont}\n", 1) + REVAMP_GUIDE
 
 
 # ---------- commands ----------
@@ -884,7 +983,10 @@ def cmd_init(a) -> None:
             t = re.sub(r"(?m)^(?:ask_wait: 10|asking: *)\n", "", t)  # defaults materialize when used
             if revamp == "hold":  # Parked for the user is the template's last section
                 t = t.rstrip("\n") + "\n" + REVAMP_PARKED + "\n"
-            state_transaction(d, t)
+            fm, body = parse_front(t)
+            fm.update(PROFILES[getattr(a, "profile", DEFAULT_PROFILE)]["keys"])
+            validate_platform(fm)
+            write_state(d, fm, body)
         else:
             atomic_write(d / name, t)
     base = scoring_profile(a.format) if getattr(a, "format", None) else None
@@ -914,12 +1016,35 @@ def cmd_init(a) -> None:
     r = subprocess.run(["git", "-C", str(d), "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     if r.returncode != 0:
         subprocess.run(["git", "-C", str(d), "init", "-q", "-b", "main"], check=False, stdin=subprocess.DEVNULL)
-    print(f"created {d} (status intake; the hook stays idle until set-status running)")
+    print(f"created {d} (status intake, profile {fm['profile']})")
+    if only_agent(fm):
+        print(run_config(fm, short=True)[0])
     print("Next: write research/EXPERT.md per the skill's expert.md (the user's words win over it), then ask; see intake.md.")
 
 
 WAIT_FOR_USER = re.compile(r"user[ _-]?check|user[ _-]?score|(?:wait(?:ing)?|await(?:ing)?) (?:for |on )?(?:the )?user'?s? "
                            r"(?:score|rating|confirmation|check|approval)|等(?:用户|你)(?:打分|确认|评分)|用户(?:打分|确认|评分)", re.I)
+
+
+def big_leftovers(d: Path) -> tuple[int, list[str]]:
+    """Report large outputs. Storage and retention decisions stay with each project."""
+    each = int(os.environ.get("MARATHON_BIG_FILE_MB", BIG_FILE_MB)) * 2**20
+    total, rows = 0, {}
+    for root, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        rel = Path(root).relative_to(d)
+        in_tmp = rel.parts[:1] == (".tmp",)
+        for f in files:
+            try:
+                n = (Path(root) / f).stat().st_size
+            except OSError:
+                continue
+            if in_tmp or n >= each:
+                total += n
+                key = ".tmp" if in_tmp else str(rel / f)
+                rows[key] = rows.get(key, 0) + n
+    top = sorted(rows.items(), key=lambda kv: -kv[1])[:8]
+    return total, [f"{k} ({v / 2**30:.1f} GB)" for k, v in top]
 
 
 def cmd_set_status(a) -> None:
@@ -928,6 +1053,14 @@ def cmd_set_status(a) -> None:
                          "going live waits for the user (gate.md). Send the preview with marathon.py ask (default: keep going).")
     d = Path(a.dir).resolve()
     fm, body = read_state(d)
+    if a.status == "done":
+        if getattr(a, "keep_big", None):
+            body = add_to_section(body, "Log", f"{iso()} · large files retained: {a.keep_big}")
+        else:
+            limit = int(os.environ.get("MARATHON_BIG_LEFT_MB", BIG_LEFT_MB)) * 2**20
+            left, files = big_leftovers(d)
+            if left >= limit:
+                print(f"Storage note: {left / 2**30:.1f} GB in temporary or large files. Check what to retain: " + ", ".join(files))
     old = fm.get("status")
     if old == "running" and a.status != "running":
         fm["work_hours"] = f"{work_hours(fm):.2f}"
@@ -943,6 +1076,8 @@ def cmd_set_status(a) -> None:
     write_state(d, fm, body)
     if a.status == "running":
         print(claim(d, new_run=(old != "running")))
+    elif only_agent(fm) in ("codex", "agy"):
+        print(f"status {a.status}")
     else:
         print(f"status {a.status}; auto-continue released; {unclaim(d)}")
 
@@ -969,6 +1104,8 @@ def session_context() -> int:
 def require_handoff(d: Path, fm: dict) -> None:
     """Refuse to go idle with a stale Handoff block once the context is past ANCHOR_MIN_K: Claude Code compacts a session
     left idle ~1 h at 200k+ tokens, and the summary is not ours to steer completely (references/rotation.md)."""
+    if only_agent(fm) in ("codex", "agy"):
+        return
     hook = _hook_module()
     why = hook.handoff_stale(d, fm)
     if not why:
@@ -1018,7 +1155,8 @@ def wait_for_workers(a) -> None:
     prev = (fm0.get("keep_warm") or "").split("|")
     warm_since = prev[1] if len(prev) == 2 and prev[0] == mine else ""
     warm_hours = (now() - dt.datetime.fromisoformat(warm_since)).total_seconds() / 3600 if warm_since else 0.0
-    warm = limit > KEEP_WARM_MIN and warm_hours < KEEP_WARM_HOURS and session_context() >= KEEP_WARM_MIN_CONTEXT
+    warm = (only_agent(fm0) not in ("codex", "agy") and limit > KEEP_WARM_MIN
+            and warm_hours < KEEP_WARM_HOURS and session_context() >= KEEP_WARM_MIN_CONTEXT)
     if warm:
         limit = KEEP_WARM_MIN
     deadline = time.time() + limit * 60
@@ -1150,7 +1288,16 @@ def cmd_set(a) -> None:
     fm, body = read_state(d)
     keys = []
     prof = next((v for k, v in pairs if k == "profile"), None)
-    if prof:   # a profile sets its whole bundle first; keys named in the same command override it
+    if sum(k == "profile" for k, v in pairs) > 1:
+        raise SystemExit("choose one profile")
+    old_agent = only_agent(fm)
+    if prof:
+        if prof in ("gemini-only", "claude-only"):
+            fm.pop("codex_backends", None)
+        if prof in SINGLE_PLATFORM and fm.get("astra_pending"):
+            raise SystemExit("resolve pending Astra reviews before changing platforms")
+        if prof != run_value(fm, "profile"):
+            fm.pop("lead_verified", None)
         fm.update(PROFILES[prof]["keys"])
         keys += [k for k in PROFILES[prof]["keys"] if k not in dict(pairs)]
     for k, v in pairs:
@@ -1158,11 +1305,18 @@ def cmd_set(a) -> None:
             raise SystemExit(f"{k} is not settable here (status: set-status; waiting: wait; hours are computed)")
         fm[k] = v.replace("\n", " ")
         keys.append(k)
+    validate_platform(fm)
     if "changed" in keys:
         body = add_to_section(body, "Log", f"{iso()} · {fm['changed']}")
     if set(keys) & RUN_KEYS:
         body = add_to_section(body, "Decisions", f"{iso()} · run config: " + ", ".join(f"{k}={fm[k]}" for k in keys if k in RUN_KEYS))
     write_state(d, fm, body)
+    if prof and fm.get("status") == "running" and old_agent != only_agent(fm):
+        if only_agent(fm) in ("agy", "codex"):
+            if old_agent not in ("agy", "codex") and registry_info(d):
+                print(unclaim(d))
+        else:
+            print(claim(d, new_run=False))
     print("STATE updated:", ", ".join(keys))
     if set(keys) & RUN_KEYS:
         print("\n".join(run_config(fm)))
@@ -1249,7 +1403,7 @@ def cmd_status(a) -> None:
         if fm.get(key):
             print(f"> {label}: {fm[key]}")
     print(f"> Next: {fm.get('next', '')}")
-    if fm.get("status") == "running":
+    if fm.get("status") == "running" and only_agent(fm) not in ("codex", "agy"):
         info = registry_info(d)
         state = "not armed in this session (run claim)" if not info else (f"released ({info['released']})" if info.get("released") else f"armed, {info.get('blocks', 0)} continues")
         print(f"<!-- auto-continue: {state}{'; waiting on ' + fm['waiting_on'] if fm.get('waiting_on') else ''} -->")
@@ -1642,6 +1796,8 @@ def review_table(d: Path, row: dict) -> tuple[list[str], list[str]]:
     names = []
     for r in reviews:
         base = re.split(r"[-\d]", r["reviewer"] or "?")[0].title() or "?"
+        if re.fullmatch(r"(astra|neon|fable)-[ab]", r["reviewer"] or ""):
+            base = r["reviewer"].title()
         names.append(base if base not in names else f"{base}{sum(n.startswith(base) for n in names) + 1}")
     try:
         used = json.loads(row.get("dims") or "{}")
@@ -1703,8 +1859,8 @@ def models_lines(d: Path, fm: dict, rows: list[dict], usage: dict | None) -> lis
     if lead:
         out.append("Lead     " + " · ".join(model_name(m, True) for m in sorted(lead, key=lambda m: -lead[m]["runs"])))
     else:
-        out.append("Lead     " + (fm.get("lead_verified") or (CODEX_LEAD if os.environ.get("CODEX_THREAD_ID") else "Claude Opus 5.5")
-                                  + " (requested; no Claude transcript)"))
+        out.append("Lead     " + (fm.get("lead_verified") or requested_lead(fm)
+                                  + (" (requested)" if only_agent(fm) else " (requested; no Claude transcript)")))
     ws = read_workers(d)
     jobs = [r for r in ws if r.get("class") != "gate" and not (r.get("note") or "").startswith("bake-off ")]
     try:
@@ -1855,8 +2011,11 @@ def cmd_report(a) -> None:
     print("eta: " + (f"~{w * (100 - prog) / prog:.1f} h left at the pace so far (rough)" if 10 <= prog < 100 and w >= 0.1 else
                      "no reliable estimate from progress: estimate the hours left from the next steps, marked as an estimate"))
     if budget and running:
-        if w >= budget:
-            flags.append(f"budget used up: {w:.1f}/{budget:g} h, the BUDGET stop is due")
+        if w >= budget * (1 + BUDGET_GRACE):
+            flags.append(f"budget and its {BUDGET_GRACE:.0%} allowance used up: {w:.1f}/{budget:g} h, wrap up now")
+        elif w >= budget:
+            flags.append(f"budget reached: {w:.1f}/{budget:g} h. Start nothing new. Finish the step in hand by "
+                         f"{budget * (1 + BUDGET_GRACE):g} h, then wrap up")
         elif w >= 0.8 * budget:
             flags.append(f"budget at {w / budget * 100:.0f}% ({w:.1f}/{budget:g} h)")
     if u:
@@ -2327,17 +2486,23 @@ DISAGREE_POINTS, DISAGREE_TOTAL = 3.0, 10.0   # Opus vs GPT gap that the lead mu
 
 
 def reviewer_family(name: str) -> str:
+    if re.search(r"\b(neon|gemini|agy)\b", name or "", re.I):
+        return "gemini"
     if re.search(r"\b(astra|gpt|codex|sol\d*|luna|openai)\b", name or "", re.I):
         return "gpt"
     return "claude" if (name or "").lower().startswith("sonnet") or re.search(r"\b(claude|opus|sonnet|fable)\b", name or "", re.I) else "unknown"
 
 
 def disagreements(reports: list[dict], weights: dict) -> list[str]:
-    """Compare every Claude/GPT pair: key ≥3, total ≥10, or critical found by only one side."""
+    """Compare each independent pair: key ≥3, total ≥10, or critical found by only one side."""
     out = []
     tot = lambda r, keys: sum(weights[k] * r["dims"][k] for k in keys) / max(1e-9, sum(weights[k] for k in keys)) * 10
-    for a in (r for r in reports if reviewer_family(r["reviewer"]) == "claude"):
-        for b in (r for r in reports if reviewer_family(r["reviewer"]) == "gpt"):
+    labels = {r["reviewer"] for r in reports}
+    paired = any(labels == {name + "-a", name + "-b"} for _, name, _, _ in SINGLE_PLATFORM.values())
+    left = reports[:1] if paired else [r for r in reports if reviewer_family(r["reviewer"]) == "claude"]
+    right = reports[1:] if paired else [r for r in reports if reviewer_family(r["reviewer"]) == "gpt"]
+    for a in left:
+        for b in right:
             for k in weights:
                 va, vb = a["dims"].get(k), b["dims"].get(k)
                 if va is not None and vb is not None and abs(va - vb) >= DISAGREE_POINTS:
@@ -2415,6 +2580,15 @@ def resolve_artifact(d: Path, ref: str) -> str | None:
 
 
 def gate_reviewers(fm: dict, reviewers: list[str], final: bool, pending: bool, reason: str, rnd: str = "") -> tuple[str, list[str]]:
+    validate_platform(fm)
+    expected = only_reviewers(fm)
+    if expected:
+        problems = []
+        if sorted(reviewers) != sorted(expected):
+            problems.append(f"{fm['profile']} needs exactly two independent reviews: {' and '.join(expected)}")
+        if pending or reason:
+            problems.append(f"{fm['profile']} requires both reviews every round; no pending or missing reviewer")
+        return "", problems
     gate = run_value(fm, "gate") or DEFAULT_GATE
     claude = gate_claude(gate)
     gate = f"{claude}+astra" if final else gate
@@ -2515,6 +2689,25 @@ def cmd_evidence(a) -> None:
     atomic_write(pack / "CHANGED.md", changed)
     atomic_write(pack / "EVIDENCE.md", index)
     print(pack)
+    labels = only_reviewers(fm_gate)
+    if labels:
+        rd = f"audits/round-{a.round}"
+        print(f"Complete EVIDENCE.md and freeze the inputs. Write {rd}/prompt.md from references/gate-prompt.md.")
+        print(f"Use two fresh read-only sessions on the same snapshot {head}. Keep their reports separate until both finish.")
+        if only_agent(fm_gate) == "claude":
+            print("Prepare a detached worktree at that SHA. Run two separate Claude Code Fable high reviews there.")
+        for label in labels:
+            wid = f"G{a.round}{label[-1]}"
+            output = f"{rd}/{label}.md"
+            if only_agent(fm_gate) == "claude":
+                print(f'  marathon.py worker "{d}" {wid} agent=claude model=fable effort=high class=gate status=running note=sha={head}')
+                print(f"  Save REVIEWER: {label} in {output} and finalize the worker record.")
+            else:
+                print(f'  codex_worker.py run "{d}" --id {wid} --brief "{d / rd / "prompt.md"}" --class gate '
+                      f'--sha {head} --minutes 45 --out {output}')
+        reports = " ".join(f"--from {rd}/{label}.md" for label in labels)
+        print(f'  marathon.py score "{d}" --round {a.round} {reports}   (add --final at the final gate)')
+        return
     claude = gate_claude(run_value(fm_gate, "gate"))
     effort, rd = ("high" if claude == "fable" else "xhigh"), f"audits/round-{a.round}"
     print(f"""Next, for this gate (round {a.round}, {head}):
@@ -2548,6 +2741,9 @@ def cmd_gate_wait(a) -> None:
         raise SystemExit("INVALID: this round has no open gate timer; run gate-wait --start")
     wait = int(run_value(fm, "astra_wait") or 0)
     print(f"round {a.round}: {elapsed:.1f} minutes elapsed")
+    if only_agent(fm):
+        print("WAIT for both independent reviews: " + " and ".join(only_reviewers(fm)))
+        return
     print("GO: Astra is past astra_wait; score with --astra-pending" if wait and elapsed >= wait else
           f"WAIT ({elapsed:.1f} of {wait} min)" + ("; always wait" if not wait else ""))
 
@@ -2584,6 +2780,8 @@ def cmd_score(a) -> None:
     weights, floors = rules["weights"], rules["floors"]
     ro = bool(rules.get("report_only"))  # scores are reference only: the gate passes on critical = 0 and every G row
     fm, body = read_state(d)
+    if only_agent(fm) and (a.astra_pending or a.late or a.missing_reason or a.carry_forward):
+        score_invalid(f"{fm['profile']} requires two full reviews each round; no missing, late, pending or carried scores")
     merged, crit, major, problems, reviewers, prev, reports, carried = {}, 0, 0, [], [], None, [], {}
     ruled: set = set()
     # CHARTER "Format: talk|report|tool|film|game|paper" binds the user's profile; no or unknown Format = generic rubric.
@@ -2657,6 +2855,8 @@ def cmd_score(a) -> None:
             problems.append("--reuse-round artifact must equal the current clean candidate SHA")
         else:
             reviewers = prior["reviewers"].split("+")
+            if only_agent(fm):
+                reviewers = [r for r in reviewers if r != "lead-ruling"]
             if any(r.startswith(("missing:", "astra-pending")) for r in reviewers):
                 problems.append("--reuse-round needs a complete dual round")
             crit, major = int(prior["critical"]), int(prior["major"])
@@ -2693,7 +2893,8 @@ def cmd_score(a) -> None:
     split = [] if problems else disagreements(reports, weights)
     if split or a.adjudication:
         if not a.adjudication:
-            print(f"ADJUDICATE\n{gate_claude(run_value(fm, 'gate')).title()} and GPT disagree; the lead rules in audits/round-N/ADJUDICATION.md and reruns "
+            pair = " and ".join(only_reviewers(fm)) or gate_claude(run_value(fm, "gate")).title() + " and GPT"
+            print(f"ADJUDICATE\n{pair} disagree; the lead rules in audits/round-N/ADJUDICATION.md and reruns "
                   "score with --adjudication <file>:\n" + "\n".join("  " + s for s in split) +
                   "\nLines: 'KEY <key> = <score> because …', 'CRITICAL = <n> because …', 'MAJOR = <n> because …', "
                   "'TOTAL ACCEPTED because …' (accept the merged total; rule separately on disputed keys or critical presence). Each 'because' cites evidence "
@@ -2752,6 +2953,7 @@ def cmd_score(a) -> None:
         stops[int(rnd)] = stop_now
     stop_scores = [stops[k] for k in sorted(stops) if a.final or k <= int(rnd)]
     over_budget = work_hours(fm) >= hours(fm.get("budget_hours")) > 0
+    past_allowance = work_hours(fm) >= hours(fm.get("budget_hours")) * (1 + BUDGET_GRACE) > 0
     result = "BUDGET" if over_budget else "FINAL FAIL" if a.final else "CONTINUE"
     stop_line = stop_why = ""
     if ro and not a.final:
@@ -2771,7 +2973,7 @@ def cmd_score(a) -> None:
         result = RO_DONE if ro else "USER CHECK" if user_hold == "earlier" else "FINAL PASS" if a.final else "TARGET MET"
     elif not a.final and len(totals) > PLATEAU_ROUNDS and totals[-1] - totals[-1 - PLATEAU_ROUNDS] < PLATEAU_GAIN:
         result = "PLATEAU"
-    elif a.final and not ro and not over_budget and crit == 0 and user_hold != "same":
+    elif a.final and not ro and not past_allowance and crit == 0 and user_hold != "same":
         result = FIX_SHIP  # no critical problem: fix the list, one fix check, ship; no further gate
     if result == "PLATEAU":
         last_due = int(fm.get("plateau_round") or 0)
@@ -2917,6 +3119,13 @@ def lessons_check(path: Path | None = None) -> tuple[bool, str]:
     return n <= LESSONS_MAX, f"{n:,} chars" + ("" if n <= LESSONS_MAX else "; move dated notes into the project, keep short rules")
 
 
+def doctor_codex():
+    from codex_worker import codex_version, find_codex
+
+    exe = find_codex()
+    return exe, codex_version(exe) if exe else ""
+
+
 def cmd_preflight(a) -> None:
     if getattr(a, "logins", None):
         a.urls = a.logins
@@ -2927,14 +3136,18 @@ def cmd_preflight(a) -> None:
         rows.append((name, "OK" if good else "MISSING", note))
 
     ok("python 3.10+", sys.version_info >= (3, 10), sys.executable)
-    for exe in ("git", "node", "npx", "gh"):
+    profile = getattr(a, "profile", DEFAULT_PROFILE)
+    ok("git", bool(shutil.which("git")))
+    if profile in ("claude-only", "claude", "classic", "codex", "gemini"):
+        ok("Claude Code", bool(shutil.which("claude")), "sign-in and reviewer access require a real run")
+    if profile in ("codex", "gemini", "codex-only"):
+        codex, version = doctor_codex()
+        ok("Codex CLI", bool(codex), f"{codex} ({version or 'version unavailable'})" if codex else "install Codex CLI")
+    if profile in ("gemini", "gemini-only"):
+        ok("Gemini (agy)", bool(shutil.which("agy")), "sign in to Antigravity CLI")
+    rows.append(("Project tools", "optional", "only required when the project uses them"))
+    for exe in ("node", "npx", "gh"):
         ok(exe, bool(shutil.which(exe)))
-    if shutil.which("gh"):
-        r = _run(["gh", "auth", "status"])
-        ok("gh auth (repo + push)", bool(r) and r.returncode == 0, "" if r and r.returncode == 0 else "gh auth login")
-    from codex_worker import codex_exe
-    codex = codex_exe()
-    ok("Codex CLI/desktop", bool(shutil.which(codex) or Path(codex).is_file()), "first real call verifies sign-in")
     for mod, note in (("playwright", "pip install playwright"), ("PIL", "pip install pillow")):
         try:
             __import__(mod)
@@ -2950,9 +3163,10 @@ def cmd_preflight(a) -> None:
     rows.append(("CPU cores", "OK", f"{os.cpu_count()} (respect your hardware limits)"))
     good, note = lessons_check()
     rows.append((f"lessons.md ≤{LESSONS_MAX:,} chars", "OK" if good else "WARN", note))
-    s = HOME / "settings.json"
-    hooked = s.exists() and HOOK_ID in s.read_text(encoding="utf-8")
-    rows.append(("marathon Stop hook", "OK", "installed (a marathon is running)" if hooked else "added automatically at set-status running"))
+    if profile not in ("codex-only", "gemini-only"):
+        s = HOME / "settings.json"
+        hooked = s.exists() and HOOK_ID in s.read_text(encoding="utf-8")
+        rows.append(("marathon Stop hook", "OK", "installed" if hooked else "added automatically for a running Claude lead"))
     w = max(len(r[0]) for r in rows)
     for name, st, note in rows:
         print(f"{name:<{w}}  {st:<7}  {note}")
@@ -2971,7 +3185,7 @@ def cmd_logins(a) -> None:
     if not chrome:
         raise SystemExit("Chrome not found")
     prof = HOME / "playwright-profile"
-    subprocess.Popen([chrome, f"--user-data-dir={prof}", "--new-window", *a.urls], close_fds=True, stdin=subprocess.DEVNULL)
+    subprocess.Popen([chrome, "--mute-audio", f"--user-data-dir={prof}", "--new-window", *a.urls], close_fds=True, stdin=subprocess.DEVNULL)
     print(f"opened {len(a.urls)} tab(s) on {prof}; close the window after logging in so the cookies are saved")
 
 
@@ -3166,6 +3380,9 @@ def upsert_worker(d: Path, wid: str, fields: dict) -> dict:
             if problem:
                 raise SystemExit(problem)
         row = update_worker_row(rows, wid, fields)
+        if (d / "STATE.md").exists():
+            fm = read_state(d)[0]
+            check_platform(fm, row.get("agent"), row.get("model"))
         write_workers(d, rows, _locked=True)
         return row
 
@@ -3287,6 +3504,8 @@ def cmd_workers(a) -> None:
 
 
 def lead_sessions(fm: dict, include_current: bool = True) -> list[str]:
+    if only_agent(fm) in ("codex", "agy"):
+        return []
     ids = list(dict.fromkeys(s.strip() for s in (fm.get("lead_sessions") or "").split(",") if s.strip()))
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     return ids + ([sid] if include_current and sid and sid not in ids else [])
@@ -3506,12 +3725,17 @@ def cmd_usage(a) -> None:
 
 
 def cmd_config(a) -> None:
-    if getattr(a, "models", False) and a.name:
-        print(" ".join(x for x in resolve_model(a.name) if x))
-        return
     fm = read_state(Path(a.dir).resolve())[0] if a.dir else {"profile": DEFAULT_PROFILE}
+    if getattr(a, "models", False) and a.name:
+        resolved = resolve_model(a.name)
+        check_platform(fm, *resolved[:2])
+        print(" ".join(x for x in resolved if x))
+        return
     if getattr(a, "models", False):
-        print("codex_backends " + run_value(fm, "codex_backends"))
+        if only_agent(fm) in (None, "codex"):
+            print("codex_backends " + run_value(fm, "codex_backends"))
+        if only_reviewers(fm):
+            print("reviewers " + " ".join(only_reviewers(fm)))
         choice = len(AUTO_PAIR) if auto_workers(fm) else 0   # auto: either of the first two, picked per task by quota
         for i, n in enumerate(worker_chain(fm)):
             agent, model, eff = resolve_model(n)
@@ -3519,7 +3743,7 @@ def cmd_config(a) -> None:
     elif a.profiles:
         for k, p in PROFILES.items():
             if k != LEGACY_PROFILE or run_value(fm, "profile") == LEGACY_PROFILE:
-                print(f"{k:<11}{p['name']:<13}{p['about']}")
+                print(f"{k:<14}{p['name']:<17}{p['about']}")
     else:
         print("\n".join(run_config(fm, short=a.short)))
 
@@ -3528,6 +3752,8 @@ def cmd_handoff(a) -> None:
     """Save checkpoint notes, or prepare a quiet-point transfer completed by successor claim."""
     d = Path(a.dir).resolve()
     fm, body = read_state(d)
+    if only_agent(fm) in ("codex", "agy") and not (a.save_only or getattr(a, "abort", False)):
+        raise SystemExit(f"{fm['profile']} uses checkpoints. Run handoff with --save-only.")
     if getattr(a, "watch", None) is not None:
         # In the Claude app a successor started by the lead is a card that waits for the user's click (2026-11-17: 16 h idle).
         start = fm.get("handoff_pending")
@@ -3895,10 +4121,12 @@ def main() -> None:
         p.set_defaults(f=command)
         return p
     p = parser("init", cmd_init); p.add_argument("--type", required=True, choices=["game", "site", "research"])
+    p.add_argument("--profile", choices=tuple(PROFILES), default=DEFAULT_PROFILE,
+                   help="worker and review platforms (default: codex; use a -only profile for a single platform)")
     p.add_argument("--format", choices=sorted(x.stem for x in SCORING_DIR.glob("*.json")),
                    help="the user's scoring profile for this kind of deliverable; omit when it fits none (generic rubric)")
     p.add_argument("--revamp", choices=["hold", "go"],
-                   help="needs the separate revamp skill: a revamp of an existing deliverable; scores become report-only, CHARTER gets the "
+                   help="include a manual baseline, blind comparison, rollback record and local preview; scores become report-only, CHARTER gets the "
                         "revamp G rows (scorecard, blind review PASS, frozen), the Revamp line and the go-live rule; hold = wait "
                         "for the user's go-live words, go = the request already says to go live")
     p.add_argument("--go-quote", help="with --revamp go: the user's go-live words, verbatim (重做并上线)")
@@ -3907,6 +4135,7 @@ def main() -> None:
     p.add_argument("--anywhere", action="store_true", help="compatibility flag; init accepts any directory")
     p = parser("set-status", cmd_set); p.add_argument("status", choices=STATUSES)
     p.add_argument("--reason", required=True)
+    p.add_argument("--keep-big", help="with done: record why large files are retained")
     p = parser("claim", cmd_claim)
     p = parser("wait", cmd_wait, "gate-wait"); p.add_argument("what", nargs="?"); p.add_argument("--clear", action="store_true")
     p.add_argument("--for", dest="for_ids", help="worker ids: block until they end, at most --max minutes")
@@ -3923,6 +4152,7 @@ def main() -> None:
     p.add_argument("--remove", action="store_true")
     p = parser("set", cmd_set); p.add_argument("pairs", nargs="*")
     p.add_argument("--status", choices=STATUSES); p.add_argument("--reason")
+    p.add_argument("--keep-big", help="with --status done: record why large files are retained")
     p = parser("status", cmd_status, "report", "overview", directory="?", description="Without dir: scan immediate child folders of MARATHON_REPOS_ROOT if set; otherwise ~/repos and the current folder\'s parent. MARATHON_OVERVIEW_GLOBS overrides these patterns (os.pathsep-separated). Include registered projects in either case.")
     p.add_argument("--full", action="store_true"); p.add_argument("--report", action="store_true")
     p.add_argument("--since", help="ISO time (default: last report, else project start)")
@@ -3939,13 +4169,16 @@ def main() -> None:
     p.add_argument("--final", action="store_true"); p.add_argument("--round", type=int)
     p.add_argument("--artifact"); p.add_argument("--reuse-round", type=int, help="final: reuse a passing dual round on the same clean SHA and rubric")
     p.add_argument("--carry-forward", action="store_true", help="focused re-gate: each reviewer's omitted keys carry the previous scored round; Astra stays full")
-    p.add_argument("--adjudication", help="the lead's ruling file when the Claude reviewer and GPT disagree (score prints ADJUDICATE)")
+    p.add_argument("--adjudication", help="the lead's ruling file when the reviewers disagree (score prints ADJUDICATE)")
     p.add_argument("--astra-pending", action="store_true", help="Astra is past astra_wait: score with the Claude reviewer now, merge Astra later")
     p.add_argument("--late", action="store_true", help="rescore an earlier round with the late Astra report added (replaces that row)")
-    p.add_argument("--missing-reason", help="reason (at least 10 characters) for a missing reviewer model; final requires two configured Claude reviewers (the gate's Claude model: Fable by default, Opus or Sonnet when the gate names them)")
+    p.add_argument("--missing-reason", help="mixed profiles only: if Astra is unavailable, final requires two configured Claude reviewers and a reason (at least 10 characters)")
     p = parser("evidence", cmd_evidence, help="prepare changes and a pre-gate evidence index")
     p.add_argument("--round", type=int, required=True)
-    p = parser("preflight", cmd_preflight, "logins", directory=False); p.add_argument("--type", default="site", choices=["game", "site", "research"])
+    p = parser("preflight", cmd_preflight, "logins", directory=False)
+    p.add_argument("--profile", choices=tuple(PROFILES), default=DEFAULT_PROFILE,
+                   help="check only the AI tools used by this profile")
+    p.add_argument("--type", default="site", choices=["game", "site", "research"])
     p.add_argument("--logins", nargs="+"); p.add_argument("urls", nargs="*", help=argparse.SUPPRESS)
     p = parser("install-hook", cmd_install_hook, directory=False); p.add_argument("--remove", action="store_true")
     p = parser("worker", cmd_worker, "workers", help="list quality, or update a worker row by id (key=value; +N adds)",
@@ -4008,6 +4241,8 @@ available, else its text fallback.""")
     for alias, flag in (("report", "report"), ("gate-wait", "gate"), ("handoff-abort", "abort"), ("models", "models")):
         if a.cmd == alias:
             setattr(a, flag, True)
+    if getattr(a, "keep_big", None) and getattr(a, "status", None) != "done":
+        ap.error("--keep-big requires status done")
     if a.cmd in ("status", "report", "overview"):
         if a.report and not a.dir: ap.error("status --report requires dir")
     elif a.cmd == "set":

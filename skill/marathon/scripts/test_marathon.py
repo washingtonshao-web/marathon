@@ -484,7 +484,7 @@ check("visual block: score trend scaled to the pass mark + weakest dims", re.sea
 check("visual block: last 3 rounds listed by number", "Last 3    R2 61.0 · R3 62.0 · R4 62.0" in out, out)
 check("pace line and verdict", re.search(r"Pace      [+-]\d\.\d/round · 85 ", out) and re.search(r"pace \(last 3 rounds\): .*(keep going|plateau)", out), out)
 sys.path.insert(0, str(HERE)); import marathon as M  # noqa: E402
-ASTRA, SOL = M.ROLE_MODEL["astra"], M.ROLE_MODEL["sol"]   # the roles' current ids (roles.json): no test names their version
+ASTRA = M.ROLE_MODEL["astra"]   # the roles' current ids (roles.json): no test names their version
 NICE = lambda mid: "GPT-" + "-".join(p.title() for p in mid.split("-")[1:])   # gpt-6.1-sol -> GPT-6.1-Sol
 check("pace: rounds to pass, out of reach, reached", M.pace([70, 71, 72], 85)[0] == "+1.0/round · 85 in ~13 rounds"
       and "out of reach" in M.pace([72, 72, 71], 85)[0] and "reached" in M.pace([80, 86], 85)[0]
@@ -519,7 +519,7 @@ check("reviews: a key set by the lead is marked ruling", "· 1 key ruled" in vis
 check("reviews: none for a round without reviewer files", M.review_table(RV, dict(RV_ROW, round="7")) == ([], []))
 check("model names from ledger, transcripts and reviewer labels",
       [M.model_name(x) for x in ("gpt-6-astra", "gpt-6.1-sol", "claude-opus-5-5", "opus-5.5-xhigh", "astra-high", "sol61", "opus")]
-      == ["GPT-6-Astra", "GPT-6.1-Sol", "Opus 5.5", "Opus 5.5 xhigh", NICE(ASTRA) + " high", NICE(SOL), "Opus 5.5"]
+      == ["GPT-6-Astra", "GPT-6.1-Sol", "Opus 5.5", "Opus 5.5 xhigh", NICE(ASTRA) + " high", NICE(ASTRA), "Opus 5.5"]
       and M.model_name("claude-fable-5-1", True) == "Claude Fable 5.1")
 WF = "id,started,ended,agent,model,effort,class,status,minutes,note,backend"
 (RV / "audits" / "workers.csv").write_text("\n".join([WF, "A1,x,y,codex,gpt-6-astra,high,data,done,60,,api", "A2,x,y,codex,gpt-6-astra,high,data,partial,30,,api",
@@ -612,7 +612,7 @@ js = json.loads(m("overview", "--json"))
 check("overview --json: one entry per project, scores as [round, total]", any(x["name"] == "p2" and x["scores"][-1] == [6, 65.0] for x in js), js)
 
 # ---- worker models, production quality, usage, handoff (2026-10-19) ----
-check("models: spoken '6.1 Sol' is the sol role at high", m("models", "--name", "6.1 Sol").strip() == f"codex {SOL} high")
+check("models: spoken '6.1 Sol' maps to Astra high", m("models", "--name", "6.1 Sol").strip() == f"codex {ASTRA} high")
 check("models: astra-xhigh keeps the effort", m("models", "--name", "astra-xhigh").strip() == f"codex {ASTRA} xhigh")
 # 2026-11-19: GPT ids come from models/roles.json; a versioned id stays itself. ROLES_FALLBACK is only read by a copy
 # without roles.json, so it must know every role and effort, while its ids may lag a release (2026-12-12).
@@ -623,16 +623,16 @@ check("models: ROLES_FALLBACK has every role of roles.json, same family and effo
       == {k: (_family(v[0]), v[1]) for k, v in M.ROLES_FALLBACK.items()}, _roles)
 check("models: the role table that is read wins over ROLES_FALLBACK", _roles is None or
       all(M.ROLE_MODEL[k] == r["model"] for k, r in _roles["roles"].items()), M.ROLE_MODEL)
-check("models: legacy sol61 in an old STATE is shown as sol", M.worker_chain({"profile": "codex", "workers": "sol61", "worker_fallback": "sol61,astra"}) == ["sol", "astra"])
+check("models: legacy Sol requests become one Astra worker", M.worker_chain({"profile": "codex", "workers": "sol61", "worker_fallback": "sol61,astra"}) == ["astra"])
 check("models: aliases follow the roles, efforts stay high", [M.resolve_model(n) for n in ("astra", "sol61", "sol", "luna")] ==
-      [("codex", M.ROLE_MODEL["astra"], "high"), ("codex", M.ROLE_MODEL["sol"], "high"), ("codex", M.ROLE_MODEL["sol"], "high"),
+      [("codex", M.ROLE_MODEL["astra"], "high"), ("codex", ASTRA, "high"), ("codex", ASTRA, "high"),
        ("codex", M.ROLE_MODEL["luna"], "high")])
 check("models: a versioned id from an old ledger is kept", M.resolve_model("gpt-6-astra") == ("codex", "gpt-6-astra", "high"))
 check("models: sonnet is the Claude model", m("models", "--name", "sonnet").strip() == "claude sonnet")
 m("models", "--name", "gpt-9", code=1)
 out = m("models", Q)
-check("models: default chain auto (neon or astra-medium by quota) > sol > astra > sonnet", re.findall(r"^(auto|primary|fallback)\s+([\w-]+)", out, re.M) ==
-      [("auto", "neon"), ("auto", "astra-medium"), ("fallback", "sol"), ("fallback", "astra"), ("fallback", "sonnet")], out)
+check("models: default chain auto (neon or astra-medium by quota) > astra > sonnet", re.findall(r"^(auto|primary|fallback)\s+([\w-]+)", out, re.M) ==
+      [("auto", "neon"), ("auto", "astra-medium"), ("fallback", "astra"), ("fallback", "sonnet")], out)
 m("set", Q, "workers=bogus", code=1)
 m("set", Q, "workers=sonnet", "worker_fallback=astra")
 check("set workers= changes the chain", "primary  sonnet" in m("models", Q) and "fallback astra" in m("models", Q))
@@ -680,7 +680,7 @@ check("claim records the lead session", "lead_sessions: sess-test" in (Q / "STAT
 
 # ---- run profiles, config printout, Astra timeout and late merge (2026-10-19) ----
 out = m("config", Q, "--profiles")
-check("config --profiles offers two new-run modes", all(k in out for k in ("claude", "codex")) and
+check("config --profiles lists the worker modes", all(k in out for k in ("claude", "codex")) and
       not any(k in out for k in ("classic", "codex-lead")), out)
 out = m("set", Q, "profile=全 Claude")
 st = (Q / "STATE.md").read_text(encoding="utf-8")
@@ -740,6 +740,45 @@ def score_rows(d):
     with (d / "audits" / "scores.csv").open(encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
 
+
+# All three single-platform profiles use two fresh reviews, with no mixed-platform escape hatch.
+for solo, role, runner, foreign in (("codex-only", "astra", "codex", "neon"),
+                                    ("claude-only", "fable", "claude", "astra"),
+                                    ("gemini-only", "neon", "agy", "sonnet")):
+    single = REPOS / solo
+    m("init", single, "--type", "site", "--title", solo, "--profile", solo)
+    targets(single, 1, 1)
+    (single / "index.html").write_text("version 1", encoding="utf-8")
+    commit(single)
+    fm = M.read_state(single)[0]
+    labels = [role + "-a", role + "-b"]
+    check(f"{solo}: worker and review selection", M.only_agent(fm) == runner and list(M.only_reviewers(fm)) == labels
+          and M.worker_chain(fm) == M.worker_chain({"profile": solo})
+          and {M.resolve_model(w)[0] for w in M.worker_chain(fm)} == {runner})
+    for final in (False, True):
+        for rejected in (labels[:1], labels[:1] * 2, [labels[0], foreign + "-b"], labels + ["extra"]):
+            check(f"{solo}: reject {rejected} (final={final})", bool(M.gate_reviewers(fm, rejected, final, False, "")[1]))
+        check(f"{solo}: no missing or pending exception", all(M.gate_reviewers(fm, labels, final, pending, why)[1]
+              for pending, why in ((True, ""), (False, "unavailable model"))))
+    before = (single / "STATE.md").read_bytes()
+    for override in ("workers=" + foreign, "workers=auto", "worker_fallback=" + foreign, "gate=fable+astra"):
+        m("set", single, override, code=1)
+    m("worker", single, "foreign", "agent=" + runner, "model=" + foreign, "class=gate", code=1)
+    check(f"{solo}: no invalid STATE mutations", before == (single / "STATE.md").read_bytes())
+    config = m("config", single)
+    guidance = m("evidence", single, "--round", 1)
+    check(f"{solo}: both reports named in config and evidence", all(x in config and x + ".md" in guidance for x in labels))
+    reports = ["--from", gate(single, 1, SITE9, name=labels[0] + ".md", reviewer=labels[0]),
+               "--from", gate(single, 1, SITE9, name=labels[1] + ".md", reviewer=labels[1])]
+    m("score", single, "--round", 1, *reports[:2], code=2)
+    m("score", single, "--round", 1, *reports)
+    check(f"{solo}: regular gate", score_rows(single)[0]["result"] == "TARGET MET")
+    out = m("score", single, "--final", *reports)
+    check(f"{solo}: final gate", out.strip().endswith("FINAL PASS"), out)
+    check(f"{solo}: disputes still need adjudication", M.disagreements(
+        [dict(reviewer=label, dims={"a": n}, critical=0) for label, n in zip(labels, [3, 9])], {"a": 100}))
+    m("set", single, "profile=codex")
+    m("set", single, f"profile={solo}")
 
 # A1: explicit artifacts cannot mask either tracked or untracked product edits.
 for kind in ("tracked", "untracked"):
@@ -1300,7 +1339,7 @@ for f in sorted((HERE.parent / "templates/scoring").glob("*.json")):
           and all(c["key"] != top for c in prof["caps"])
           and (prof["pass_total"] is None) == bool(prof.get("report_only")), prof)
 
-# RV: init --revamp writes the revamp skill's G rows, the Revamp line and the go-live rule (hold or the user's words).
+# RV: init --revamp writes self-contained G rows, the Revamp line and the go-live rule (hold or the user's words).
 RV = REPOS / "revamp-hold"
 m("init", RV, "--type", "site", "--format", "tool", "--revamp", "hold", "--title", "Revamp hold")
 rv = (RV / "CHARTER.md").read_text(encoding="utf-8")
@@ -1316,6 +1355,9 @@ check("RV: hold parks the go-live question in STATE and never asks for a score",
       M.REVAMP_PARKED in (RV / "STATE.md").read_text(encoding="utf-8") and "never ask for a score" in M.REVAMP_PARKED)
 check("RV: --revamp adds the preview build and baseline folders to .gitignore",
       all(x in (RV / ".gitignore").read_text(encoding="utf-8").splitlines() for x in M.REVAMP_GITIGNORE))
+check("RV: self-contained baseline, blind review and local preview",
+      all(s in rv for s in ("revamp/freeze.json", "revamp/baseline/full/", "revamp/review-<n>.md", "local preview"))
+      and "revamp.py" not in rv)
 RV2 = REPOS / "revamp-go"
 m("init", RV2, "--type", "research", "--format", "paper", "--revamp", "go", "--go-quote", "重做并上线", "--title", "Revamp go")
 rv2 = (RV2 / "CHARTER.md").read_text(encoding="utf-8")
@@ -1323,7 +1365,7 @@ paper_checks = json.loads((HERE.parent / "templates/scoring/paper.json").read_te
 check("RV: --revamp go numbers its rows after the profile's hard checks and quotes the user's go-live words",
       all(f"| G{i} | {h} |" in rv2 for i, h in enumerate(paper_checks, 1))
       and all(f"| G{len(paper_checks) + i} | {c} |" in rv2 for i, (c, _, _) in enumerate(M.REVAMP_ROWS, 1))
-      and 'Revamp: go-live pre-authorized by the user ("重做并上线")' in rv2 and "run revamp.py golive" in rv2
+      and 'Revamp: go-live pre-authorized by the user ("重做并上线")' in rv2 and f"replace the original once {M.RO_DONE} holds" in rv2
       and M.REVAMP_PARKED not in (RV2 / "STATE.md").read_text(encoding="utf-8"), rv2)
 out = m("init", REPOS / "revamp-noquote", "--type", "site", "--revamp", "go", "--title", "x", code=1)
 check("RV: --revamp go without the user's words is refused before anything is written",
@@ -1738,7 +1780,7 @@ s2_row("--adjudication", s2_expected(5, "fable+astra+lead-ruling", "87.0", dims=
 
 
 # S2 profiles: reads do not migrate files; every state writer pins missing legacy keys once.
-check("S2 profiles retain classic, claude, codex, gemini only", set(M.PROFILES) == {"classic", "claude", "codex", "gemini"})
+check("S2 profiles retain old modes plus all three single-platform options", set(M.PROFILES) == {"classic", "claude", "codex", "gemini", "claude-only", "codex-only", "gemini-only"})
 legacy_keys = dict(profile="classic", lead_style="hands-on", rotate_at="0", workers="opus", worker_fallback="sonnet",
                    gate="fable", astra_wait="0", summary_words="300")
 for explicit in ({}, {"workers": "sonnet", "worker_fallback": "", "gate": "opus+astra", "summary_words": "500"}):
@@ -1776,7 +1818,7 @@ with redirect_stderr(output):
     fm, body = M.read_state(legacy)
 check("S2 codex-lead reads as codex with one notice", fm["profile"] == "codex" and len(output.getvalue().splitlines()) == 1 and
       "codex-lead is now codex" in output.getvalue() and "profile: codex-lead" in (legacy / "STATE.md").read_text(encoding="utf-8"), output.getvalue())
-check("S2 alias uses codex defaults even for raw mappings", M.worker_chain({"profile": "codex-lead"}) == ["neon", "astra-medium", "sol", "astra", "sonnet"] and
+check("S2 alias uses codex defaults even for raw mappings", M.worker_chain({"profile": "codex-lead"}) == ["neon", "astra-medium", "astra", "sonnet"] and
       M.run_value({"profile": "codex-lead"}, "profile") == "codex")
 out = m("set", legacy, "profile=codex-lead")
 check("S2 old profile spelling remains an alias", M.read_state(legacy)[0]["profile"] == "codex", out)
@@ -1784,7 +1826,7 @@ with patch.dict(os.environ, {"CODEX_THREAD_ID": "fixture"}):
     check("S2 Codex host requests Codex lead without a fourth mode", f"requested {NICE(ASTRA)} high (Codex)" in "\n".join(M.run_config({"profile": "codex"})))
 
 # S2 Sonnet substitutes for the Claude slot, including full/focused and final/fallback rules.
-check("S2 gate choices", M.GATES == ("fable+astra", "fable", "sonnet+astra", "opus+astra", "opus") and M.DEFAULT_GATE == "fable+astra")
+check("S2 gate choices", M.GATES == ("fable+astra", "fable", "sonnet+astra", "opus+astra", "opus", "astra+astra", "fable+fable", "neon+neon") and M.DEFAULT_GATE == "fable+astra")
 out = m("set", S2, "gate=sonnet+astra")
 check("S2 set accepts and describes Sonnet gate", "Sonnet 5.5" in out and M.read_state(S2)[0]["gate"] == "sonnet+astra", out)
 for setting in ("fable", "fable+astra", "opus", "opus+astra", "sonnet+astra"):
@@ -1849,7 +1891,7 @@ check("S2 scoring preserves non-round rows and embedded newlines", blank in scor
 output = io.StringIO()
 with redirect_stdout(output):
     M.cmd_config(SimpleNamespace(dir=None, profiles=True))
-check("S2 new-run listing without a run offers three modes", [x.split()[0] for x in output.getvalue().splitlines()] == ["claude", "codex", "gemini"], output.getvalue())
+check("S2 new-run listing offers mixed and single-platform modes", [x.split()[0] for x in output.getvalue().splitlines()] == ["claude", "codex", "gemini", "codex-only", "claude-only", "gemini-only"], output.getvalue())
 
 # S3: STATE archive, ask panel/deadlines, and machine-wide browser lease.
 S3 = REPOS / "s3"

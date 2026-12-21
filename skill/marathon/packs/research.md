@@ -1,14 +1,14 @@
-# Pack: research and strategy (with or without code), usually delivered as a site
+# Research and strategy
 
-Craft: the literature sweep uses bounded researchers (parallel researchers, notes on disk, source counts); marathon owns targets, gate, output and follow-ups (for biology the lead proposes gate=sonnet+astra); the output is a readable HTML long-read with sourced charts and a glossary; use your preferred design and chart tools.
+Set the deliverable, audience, scope and sources from the brief. Use bounded research tasks and record how thoroughly each source was checked.
 
-## What the user keeps asking for
+## Questions and evidence
 
-- **Numbers and a decision.** Estimate when data is thin, and label it. Give probabilities, scores, ranges and a recommendation. A method without a result is not an answer.
-- **A recommendation in every section** of a report, brief or talk (not a journal paper): what you recommend, why, and what would change your mind. A list of evidence without your own judgment counts as a major problem. State a caveat once, where it first matters.
+- Distinguish observations, estimates and unknowns. Explain how estimates were derived.
+- For decision support, state the recommendation, its evidence and what could change it. Keep descriptive research neutral.
 - **Literature before your own work.** Read what the field does before modelling, simulating or downloading. Use industry-standard terms and never invent labels; a glossary defines every term a colleague might not know.
 - **Answer the question asked.** Every research question in the authorized brief is a Q-n row in CHARTER, answers start directly, and the gate checks every Q-n.
-- **Talk or report: ask.** "分享给同事" can mean either; CHARTER `Format:` records which. A talk is a spoken flow (headline studies first, a primer for unfamiliar technology, what it means for us, what to watch) in the user's "we" voice, not a consulting report.
+- Fit the medium to the intended use. A presentation needs a spoken narrative. A reference document needs headings and navigable evidence.
 - **Colleague-readable.** Conclusions first; method, assumptions and references at the end. When the reader must act, give an SOP: steps, inputs and decision thresholds.
 - **Own your view.** Disagree with the user when the evidence says so, with the numbers. Don't flip-flop to agree. When another model or session has the same brief, leave its output unread unless the user asks for a comparison.
 
@@ -26,13 +26,13 @@ The writer works journal-first: genre and journal chosen first, every source log
 
 ## Facts and parameters
 
-- The user's own parameters (purity, enrichment, input mass, depth, prices) go into CHARTER with their date; changing one means recomputing everything that depends on it (`followups.md`).
+- Project parameters (units, scope, dates, costs) go into CHARTER with their date; changing one means recomputing everything that depends on it (`followups.md`).
 - Every headline number has ≥2 independent sources, or is marked as an estimate with its derivation. Regulatory status, approvals, prices and company facts are checked fresh.
-- The gate samples 10 claims against their sources. de-ai `scripts/ai_tells.py` runs on the built pages before each gate; voice problems are fixed with the de-ai skill.
+- The gate samples 10 claims against their sources. Inspect the wording before each gate. Use de-ai when available.
 
 ## Targets to put in CHARTER (typical)
 
-Every Q answered (n/n); every headline number sourced or derived; the glossary covers every term used; a recommendation with probabilities; ≥N primary sources read; with code, the measured performance on the held-out truth set.
+Every Q answered (n/n); every headline number sourced or derived; the glossary covers every term used; recommendations when requested, ≥N primary sources read; with code, the measured performance on the held-out truth set.
 
 ## Human-only checklist
 

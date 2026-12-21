@@ -6,9 +6,9 @@ Type: {type} · Started: {date} · Folder: `{dir}` · Budget, mode and progress:
 <one paragraph in the user's own words; quote the key sentence from PROMPTS.md>
 
 ## What the user will do with it
-Written at intake from PROMPTS.md, quoted, never paraphrased. Copy this section unchanged into every worker brief and every gate prompt; reviewers check it first.
+Quote relevant requirements from PROMPTS.md with sensitive details redacted. Copy this section unchanged into every worker brief and every gate prompt; reviewers check it first.
 - In the user's words: <quote: who it is for, what for, on which occasion>
-- They will: <e.g. present it to colleagues at the Friday meeting / pick the extraction method for the lab / send the link to friends>
+- They will: <e.g. present it to colleagues at the Friday meeting / choose a product / send the link to friends>
 - Wrong if: <2–3 concrete misses, e.g. "lists evidence without a recommendation", "five days chosen but only nearby places recommended", "a history film where a city promo was asked for">
 
 ## The user's problems (reproduce before marking fixed)
@@ -38,7 +38,7 @@ NA:
 
 ## User calibration
 The user's own 0-100 scores outrank the reviewers (references/review-principles.md). One line per score; the last counts. `marathon.py score` turns a reviewer pass into USER CHECK while the latest is below the pass total.
-<!-- USER_SCORE: 62 sha=abc1234 date=2026-11-04 -->
+<!-- For a score volunteered by the user, record USER_SCORE with the artifact SHA and date. -->
 | Date | Artifact | Score | Reasons (verbatim) | Status per reason |
 |---|---|---|---|---|
 

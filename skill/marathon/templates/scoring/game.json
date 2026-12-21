@@ -4,8 +4,8 @@
  "keys": [
   {
    "id": "share_ready",
-   "label": "愿意给朋友玩",
-   "full_marks": "评审玩 10 分钟：用户会不会把它发给朋友",
+   "label": "可直接使用",
+   "full_marks": "目标受众可以按预期使用成品，无需先修改或补充关键信息",
    "weight": 30,
    "floor_pct": 80
   },
@@ -69,10 +69,9 @@
   }
  ],
  "steps": [
-  "评审先冷读：只看用户的原话，以同事身份打开作品，先给 share_ready（愿意拿给同事）打分，再看其他材料",
-  "做到 15–20% 时把预览发给用户看方向（不问分数，默认继续）",
-  "用户的分数低于及格线时，评审通过也不上线：继续干活，发预览只问能不能上线"
+  "先以目标受众身份独立查看成品并评价 share_ready，再核对项目记录。",
+  "用具体证据说明影响使用的问题。文案可借助 de-ai 检查，结论以实际阅读为准。",
+  "在可预览时核对方向。遵守项目的发布权限和用户已给出的反馈。"
  ],
- "source": "marathon default profile",
- "saved": "2026-11-05T02:30:00.000Z"
+ "source": "Marathon public example. Adapt before starting a new project."
 }

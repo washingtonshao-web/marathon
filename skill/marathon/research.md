@@ -1,6 +1,6 @@
 # Phase 1: Charter and research
 
-Research is the cheapest quality lever: most past rework came from building before studying the benchmark, the literature or real references. Raw material must not flood the lead's context: researchers read widely, a synthesizer distils, and the lead reads a short decision summary.
+Study relevant benchmarks, references and evidence before committing to an approach. Researchers keep detailed notes. The lead uses a short summary and checks key sources.
 
 ## Budget
 15–20% of the work budget, front-loaded (research agents start in the background during the intake turn), plus targeted top-ups when a gate finds a knowledge gap. Code that doesn't depend on research results (scaffold, data pipeline skeleton, QA harness) may start in parallel. The run never waits for the user to read the brief.
@@ -9,7 +9,7 @@ Research is the cheapest quality lever: most past rework came from building befo
 - Researcher agents, one lens each, count by mode. Each writes `research/notes/<lens>.md` (≤1,500 words, every claim with a source link) and saves raw pages, data and images to `research/raw/<lens>/`.
 - One **synthesizer** agent then writes `research/BRIEF.md` from the notes. It returns a ≤300-word decision summary with BRIEF.md section pointers. Builders/reviewers use the full brief; the lead opens specific sections only to resolve a disputed decision.
 - Use the research skill if installed; otherwise the lead dispatches its own research workers using the lens, note limits and source requirements above. With that skill, these lens paths replace its folder layout. Asset hunts ("fetch assets from online") are a lens too, with each source recorded.
-- Check the shared assets first (your assets folder, index in its README): reuse proven basemaps, asset sources, scripts and datasets.
+- Check available project assets and data sources before collecting new material. Use only authorized resources.
 - `Format: paper`: log every source with how far it was read, check novelty before writing, and study how papers in the target journal are written.
 
 ## Lenses (pick 3–6)
