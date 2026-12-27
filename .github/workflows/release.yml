@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Clean installation, scoring and removal
-        run: python tools/verify.py test_clean_install test_package test_worker_profiles
+        run: python tools/verify.py test_hooks test_clean_install test_package test_worker_profiles
       - name: Full Windows regressions
         if: runner.os == 'Windows'
         run: python tools/verify.py test_ledger test_marathon test_codex_worker test_load_limits test_ask_widget test_quota_watch test_ai_tells test_fact_diff
