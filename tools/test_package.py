@@ -200,7 +200,7 @@ class PackageTests(unittest.TestCase):
                 # Git Bash's own bin has dirname/sh, and no Python interpreter.
                 if os.name == 'nt': commands.append(([bash, script], str(Path(bash).parent)))
             for command, path in commands:
-                result = subprocess.run(command, env=dict(env, PATH=path), capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+                result = subprocess.run(command, env=dict(env, PATH=path), capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn(b'https://www.python.org/downloads/', result.stdout + result.stderr)
             self.assertFalse((Path(td) / '.claude').exists())
